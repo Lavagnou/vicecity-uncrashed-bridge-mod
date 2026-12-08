@@ -1,0 +1,23 @@
+[package]
+name = "ucb-loader"
+description = "Mod loader for larp (CNF-Larp): dropped in as winmm.dll in bin, it relays winmm to the Windows one and loads the DLLs of the mods folder."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# installed under the name winmm.dll (tools/install.ps1): a different name here, so
+# that the repository's tests do not load it in place of the Windows one
+name = "ucb_loader"
+crate-type = ["cdylib"]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_SystemServices"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -1,0 +1,43 @@
+[package]
+name = "ucb-gta6"
+description = "GTA VI (larp) side of the Uncrashed bridge: a DLL for the launcher's mods folder."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ucb_gta6"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The developer's probes (game/dev.rs): `tools\install.ps1 -Dev`. Off in the released mod.
+dev-probes = []
+
+[dependencies]
+ucb-proto = { path = "../ucb-proto" }
+ucb-launch = { path = "../ucb-launch" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+egui = { version = "=0.36.2", default-features = false, features = ["default_fonts"] }
+glam = "0.34"
+zune-jpeg = "0.5"
+zune-core = "0.5"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "block_encoder", "instr_info"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+zune-png = "0.5"
+
+[target.'cfg(windows)'.dependencies]
+# the display (overlay/): D3D12 and DXGI interfaces; their free functions are
+# looked up at launch, the DLL imports no graphics DLL
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_Kernel", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_XboxController", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

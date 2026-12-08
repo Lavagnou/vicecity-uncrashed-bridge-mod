@@ -1,0 +1,30 @@
+[package]
+name = "ucb-uncrashed"
+description = "The bridge: a DLL loaded into Uncrashed that drives its drone through Unreal reflection."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "ucb_uncrashed"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The developer's tools (src/dev.rs): `tools\install.ps1 -Dev`. Off in the released bridge.
+dev-probes = []
+
+[dependencies]
+ucb-proto = { path = "../ucb-proto" }
+ucb-launch = { path = "../ucb-launch" }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D12", "Win32_Security"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Memory", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Environment", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

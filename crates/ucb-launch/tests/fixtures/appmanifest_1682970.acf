@@ -1,0 +1,13 @@
+"AppState"
+{
+	"appid"		"1682970"
+	"Universe"		"1"
+	"name"		"Uncrashed : FPV Drone Simulator"
+	"StateFlags"		"4"
+	"installdir"		"Uncrashed FPV Drone Sim"
+	"buildid"		"26145167"
+	// test comment
+	"InstalledDepots"
+	{
+	}
+}

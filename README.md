@@ -1,0 +1,211 @@
+# Vice City Uncrashed Bridge Mod
+
+Fly the **Uncrashed** FPV drone in **GTA VI**. The real Uncrashed runs in the background and
+flies the drone with its own physics, drones, controls, rates and settings. The mod puts that
+drone in Vice City: you see through its camera, with Uncrashed's own OSD, and it crashes into
+GTA's buildings, trees and ground.
+
+![The mod menu, opened with F11](docs/images/menu-flight.png)
+
+> [!IMPORTANT]
+> - **You need your own copy of [Uncrashed](https://store.steampowered.com/app/1682970/) on Steam.**
+>   The mod contains nothing from Uncrashed: no code, no pictures, no files. It drives the game
+>   you own while it runs next to GTA.
+> - This is an unofficial fan project. It is not affiliated with the developer of Uncrashed or
+>   with Rockstar Games.
+
+> [!WARNING]
+> **This is a vibe-coded project: it was written entirely by Claude Opus 5.5 (Anthropic's AI).**
+> The code, the research on both games, the docs and this README all come from the AI, guided by
+> a hobbyist who is not a developer. Nobody has reviewed the code line by line.
+>
+> It is full of bugs, not optimised, and lightly tested. **Back up your GTA save files before you
+> try it.** Running two games at once needs a powerful PC. Updates will be irregular, so feel
+> free to fork it and make it better.
+>
+> **Updates of Uncrashed or larp will probably break the mod.** It relies on the inner workings
+> of both games, which can change with any update, and there is no guarantee that it will work
+> with any version other than the ones it was made with (Uncrashed Steam build 26145167, larp of
+> December 2026). If the mod stops working after an update, wait for a fixed version of the mod,
+> or roll back the game if you can.
+
+## Contents
+
+- [How it works](#how-it-works)
+- [What you need](#what-you-need)
+- [Installation](#installation)
+- [Using the mod](#using-the-mod)
+- [The menu](#the-menu)
+- [Known issues](#known-issues)
+- [Troubleshooting](#troubleshooting)
+- [Uninstalling](#uninstalling)
+- [For developers](#for-developers)
+- [License](#license)
+
+## How it works
+
+When you start FPV mode, the mod launches Uncrashed through Steam, in a small window in the
+background. Both games then run side by side:
+
+- **Uncrashed** simulates the drone: physics, motors, battery, propeller damage, your controller
+  and your rates. It also draws its own OSD, which the mod shows over GTA's image.
+- **GTA VI** draws the world. The mod moves GTA's camera onto the drone every frame and applies
+  an FPV lens, like Uncrashed's.
+- **The city's shapes** around the drone (buildings, ground, props) are read from GTA and sent
+  to Uncrashed, so the drone collides with them.
+- **Your character** is hidden safely underground while you fly. When you stop, they come back
+  exactly where you took off.
+
+Your Uncrashed settings and files are never changed. Everything the mod changes in Uncrashed or
+GTA is changed in memory only, for the session.
+
+## What you need
+
+- Windows 10 or 11, 64-bit.
+- **GTA VI for PC**, started with the **larp** launcher (CNF-Larp).
+- **Uncrashed**, installed and owned on Steam. Steam must be running.
+- A radio transmitter in USB joystick mode, or a gamepad. The mod uses the controls you set up
+  in Uncrashed.
+- A good PC: GTA VI and Uncrashed run at the same time.
+
+## Installation
+
+1. Download `vicecity-uncrashed-bridge-mod-0.1.0.zip` from the
+   [**Releases page**](../../releases/latest).
+2. Open the larp folder: press <kbd>Win</kbd> + <kbd>R</kbd>, type `%LOCALAPPDATA%\CNF-Larp`,
+   then press <kbd>Enter</kbd>.
+3. If `bin\winmm.dll` already exists there, make a copy of it somewhere safe. It belongs to
+   another mod loader, and the mod's own loader replaces it.
+4. Copy the zip's `bin` and `mods` folders into `CNF-Larp`, and merge them with the folders
+   already there. You should end up with:
+
+   ```
+   CNF-Larp\
+   ├── bin\winmm.dll             the mod loader (loads every DLL in mods\)
+   └── mods\
+       ├── ucb_gta6.dll          the mod itself
+       └── ucb\ucb_uncrashed.dll the bridge, loaded into Uncrashed
+   ```
+
+5. **Close Uncrashed** if it is running. The mod launches it itself when you need it.
+
+That's it. Start GTA VI with larp as usual.
+
+## Using the mod
+
+1. Start Steam, then GTA VI with larp, and load your game.
+2. Press **F11** to open the mod menu.
+3. Click **Start FPV mode**. The first launch of Uncrashed takes a little while (the status in the
+   menu's top-right corner says so). The drone then appears 2 m in front of your character, and
+   its camera replaces GTA's.
+4. Fly with your radio or gamepad, as in Uncrashed: arm, take off, crash, reset.
+5. To stop, press F11 and click **Stop FPV mode**. You are back on foot where you took off.
+
+**Tips:**
+
+- **Prepare Uncrashed** launches Uncrashed in the background without taking off, so that the
+  next takeoff is instant.
+- In the **Controls** tab, you can assign a key, a gamepad button or a radio switch to start and
+  stop FPV mode without opening the menu. With a switch, its position is the mode.
+- **Reset**: a first press resets the drone after a crash. A second press within 3 seconds
+  brings it back to its takeoff point.
+- The menu works with the mouse, or with a gamepad: D-pad to move, A to choose, B to close,
+  LB/RB to change tabs. Only F11 opens it.
+
+## The menu
+
+The mod keeps its own settings. The first time, it imports them from Uncrashed; after that, what
+you change in the menu stays in the mod and is never written back to Uncrashed.
+
+### Flight
+
+Start or stop FPV mode, launch Uncrashed in advance, and see its status.
+
+### Drone
+
+Pick the drone you fly: Uncrashed's official drones, or the builds you saved in Uncrashed. Their
+pictures come from your own Uncrashed, so they appear once it has started.
+
+![Drone tab](docs/images/menu-drone.png)
+
+### Rates
+
+Your rates, imported from Uncrashed: type (Betaflight, Actual, Raceflight, Kiss, Quickrate), center sensitivity, max
+rate and expo for each axis, throttle mid, hover point and throttle expo. Drag a value, or
+double-click it to type one. **Re-import from Uncrashed** takes them from Uncrashed again.
+
+![Rates tab](docs/images/menu-rates.png)
+
+### Controls
+
+The control that starts and stops FPV mode, and the device that flies the drone. That device's
+mapping (sticks, arm, turtle flip, reset, respawn point) is taken from Uncrashed the first time,
+and you can change it here, with a stick calibration.
+
+![Controls tab](docs/images/menu-controls.png)
+
+### Settings
+
+The FPV view (field of view, lens distortion, camera angle), the flight settings (propeller
+damage, infinite battery, drone volume) and the size of the menu. Next to each value, the one
+set in Uncrashed, for reference.
+
+![Settings tab](docs/images/menu-settings.png)
+
+## Known issues
+
+- **GTA's HUD stays visible** under the OSD during flight (the minimap, button prompts, ...).
+  You can turn its elements off in GTA's display settings while you fly.
+- **The first takeoff takes time**, while Uncrashed starts. Use **Prepare Uncrashed** to start it
+  in advance.
+- **A new version of Uncrashed or larp can break the mod** at any time (see the warning at the
+  top). Check the [Releases page](../../releases) for a fixed version.
+- **Performance** depends a lot on your PC, since both games run at once.
+- While you fly, your hidden character is still in the game world: in rare cases, a mission or a
+  scene may still react to them.
+
+## Troubleshooting
+
+- **F11 does nothing:** check that the three files are in the right folders (see
+  [Installation](#installation)), and that larp loaded the mods.
+- **"Uncrashed not launched" or "Steam did not launch Uncrashed":** start Steam, check that you
+  own Uncrashed and that it is installed, and close it if it was already running.
+- **Something else:** the mod's logs are in `%LOCALAPPDATA%\CNF-Larp\logs\` (`ucb-gta6-*.log`
+  for the mod, `ucb-loader.log` for the loader). Attach them when you report a problem.
+
+The mod's own settings are in `%APPDATA%\ucb-gta6\settings.toml`. Delete this file to start again
+from Uncrashed's settings.
+
+## Uninstalling
+
+Delete `mods\ucb_gta6.dll`, the `mods\ucb` folder and `bin\winmm.dll` from `CNF-Larp`. If you had
+another `winmm.dll` before, put your copy back.
+
+## For developers
+
+The mod is written in Rust. The workspace has six crates:
+
+| Crate | Role |
+|---|---|
+| `ucb-gta6` | The mod loaded into GTA VI: camera, lens, OSD, menu, inputs, collisions sent to Uncrashed. |
+| `ucb-uncrashed` | The bridge loaded into Uncrashed: flies the drone, reads its OSD, builds the collisions. |
+| `ucb-launch` | Finds Uncrashed, launches it through Steam and loads the bridge into it. |
+| `ucb-proto` | The shared-memory protocol between the two. |
+| `ucb-loader` | The `winmm.dll` mod loader for larp. |
+| `ucb-bench` | A test bench that runs the bridge without GTA. |
+
+```powershell
+cargo test --workspace            # tests
+& .\tools\install.ps1             # builds and installs into CNF-Larp (larp must be closed)
+& .\tools\package.ps1             # builds the release zip into dist\
+```
+
+See [`docs/architecture.md`](docs/architecture.md) for how the pieces fit together,
+[`docs/re-notes.md`](docs/re-notes.md) for the research notes on both games, and
+[`docs/dev-probes.md`](docs/dev-probes.md) for the developer's tools (left out of the released
+mod).
+
+## License
+
+[GPL-3.0-or-later](LICENSE). Uncrashed belongs to its developer; GTA VI and Vice City belong to
+Rockstar Games. This project contains none of their code or files.

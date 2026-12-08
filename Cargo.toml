@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/ucb-proto", "crates/ucb-launch", "crates/ucb-uncrashed", "crates/ucb-bench", "crates/ucb-loader", "crates/ucb-gta6"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "warn"
+
+[profile.release]
+debug = "line-tables-only"
