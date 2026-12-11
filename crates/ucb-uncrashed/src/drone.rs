@@ -198,6 +198,15 @@ impl Drone {
         }
     }
 
+    /// The four axes' values as Uncrashed holds them now (`UVirtualAxis::GetValue`).
+    pub fn axis_values(&self, ue: &Ue) -> [Option<f32>; 4] {
+        std::array::from_fn(|i| {
+            self.axes[i].and_then(|a| {
+                method(ue, a, "GetValue", |_| {}).and_then(|c| c.get::<f32>("ReturnValue"))
+            })
+        })
+    }
+
     /// The controller owning the drone's inputs.
     #[must_use]
     pub fn controller(&self) -> Option<UObjectPtr> {

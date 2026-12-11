@@ -101,6 +101,8 @@ pub struct ModState {
     idle_close: crate::lifecycle::IdleClose,
     /// Uncrashed launched with the game, if the player asked for it.
     launch_with_game: crate::lifecycle::LaunchWithGame,
+    /// What the mod's controls sent, logged once a second of flight.
+    input_stats: controls::InputStats,
 }
 
 impl ModState {
@@ -143,6 +145,7 @@ impl ModState {
             move_guard: crate::game::game_move::MoveGuard::default(),
             idle_close: crate::lifecycle::IdleClose::default(),
             launch_with_game: crate::lifecycle::LaunchWithGame::default(),
+            input_stats: controls::InputStats::default(),
         }
     }
 
@@ -717,9 +720,12 @@ impl ModState {
         // the mod's controls: the device flying, read each frame
         match self.settings.controls.active() {
             Some((device, c)) => {
-                let s = controls::sample(device, c, &crate::pads::snapshot())
-                    .unwrap_or_else(controls::Sample::failsafe);
+                let read = controls::sample(device, c, &crate::pads::snapshot());
                 let now_ms = self.clock.elapsed().as_millis() as u64;
+                if let Some(line) = self.input_stats.add(read.as_ref(), now_ms) {
+                    tracing::info!(target: "inputs", "{line}");
+                }
+                let s = read.unwrap_or_else(controls::Sample::failsafe);
                 let (axes, back) = self.pilot.frame(&s, now_ms);
                 bridge.send(Request::Inputs(Some(axes)));
                 if back {

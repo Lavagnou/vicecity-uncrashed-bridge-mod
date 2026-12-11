@@ -399,6 +399,60 @@ pub enum ResetAction {
     ToStart,
 }
 
+/// What the mod's controls sent over a second of flight: frames, frames without the device
+/// (failsafe sent), and each stick's lowest and highest value.
+#[derive(Debug, Default)]
+pub struct InputStats {
+    frames: u32,
+    missing: u32,
+    low: [f32; 4],
+    high: [f32; 4],
+    since_ms: Option<u64>,
+}
+
+impl InputStats {
+    /// One frame's sample (`None`: the device was not read). Returns the line to log once a
+    /// second has passed.
+    pub fn add(&mut self, s: Option<&Sample>, now_ms: u64) -> Option<String> {
+        let since = *self.since_ms.get_or_insert(now_ms);
+        if self.frames == 0 {
+            self.low = [f32::INFINITY; 4];
+            self.high = [f32::NEG_INFINITY; 4];
+        }
+        self.frames += 1;
+        match s {
+            Some(s) => {
+                for i in 0..4 {
+                    self.low[i] = self.low[i].min(s.axes[i]);
+                    self.high[i] = self.high[i].max(s.axes[i]);
+                }
+            }
+            None => self.missing += 1,
+        }
+        if now_ms < since + 1000 {
+            return None;
+        }
+        let span = |i: usize| {
+            if self.low[i] <= self.high[i] {
+                format!("{:+.2}..{:+.2}", self.low[i], self.high[i])
+            } else {
+                "-".to_owned()
+            }
+        };
+        let line = format!(
+            "{} frames, {} without the device; throttle {} roll {} pitch {} yaw {}",
+            self.frames,
+            self.missing,
+            span(0),
+            span(1),
+            span(2),
+            span(3)
+        );
+        *self = InputStats::default();
+        Some(line)
+    }
+}
+
 /// Reset presses, as in Uncrashed: a first press resets after a crash, a second one soon after
 /// brings the drone back to its start.
 #[derive(Default)]
@@ -642,6 +696,24 @@ mod tests {
         );
         let raw = raw_axes(&s, true);
         assert_eq!(raw, [1.0, 1.0, -0.0, 0.0, 1.0, -1.0, 1.0, -1.0]);
+    }
+
+    #[test]
+    fn input_stats_once_a_second() {
+        let mut st = InputStats::default();
+        let s = |t: f32, y: f32| Sample {
+            axes: [t, 0.0, 0.0, y],
+            ..Sample::default()
+        };
+        assert_eq!(st.add(Some(&s(-1.0, 0.2)), 0), None);
+        assert_eq!(st.add(None, 500), None);
+        let line = st.add(Some(&s(0.5, -0.4)), 1000).unwrap();
+        assert_eq!(
+            line,
+            "3 frames, 1 without the device; throttle -1.00..+0.50 roll +0.00..+0.00 pitch +0.00..+0.00 yaw -0.40..+0.20"
+        );
+        // the next second starts afresh
+        assert_eq!(st.add(Some(&s(0.0, 0.0)), 1100), None);
     }
 
     #[test]

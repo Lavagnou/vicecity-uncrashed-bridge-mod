@@ -12,6 +12,55 @@ const LOAD_TIMEOUT_MS: u64 = 120_000;
 /// Longer frame: Uncrashed's simulation is no longer complete (notes § 3).
 const SLOW_FRAME_S: f32 = 0.032;
 
+/// Whether the axes the mod writes stay as written until the next tick.
+#[derive(Debug, Default)]
+pub struct InjectWatch {
+    written: Option<[f32; 4]>,
+    ticks: u32,
+    changed: u32,
+    last: Option<(usize, f32, f32)>,
+    since_ms: Option<u64>,
+}
+
+impl InjectWatch {
+    /// One tick: `found`, the axes' values before this tick's write; `axes`, what is written
+    /// now. Returns the line to log once a second has passed.
+    pub fn tick(
+        &mut self,
+        found: &[Option<f32>; 4],
+        axes: &[f32; 8],
+        now_ms: u64,
+    ) -> Option<String> {
+        let since = *self.since_ms.get_or_insert(now_ms);
+        self.ticks += 1;
+        if let Some(w) = self.written {
+            let moved = (0..4).find(|&i| found[i].is_some_and(|f| (f - w[i]).abs() > 0.02));
+            if let Some(i) = moved {
+                self.changed += 1;
+                self.last = Some((i, w[i], found[i].unwrap_or_default()));
+            }
+        }
+        self.written = Some([axes[0], axes[1], axes[2], axes[3]]);
+        if now_ms < since + 1000 {
+            return None;
+        }
+        let line = format!(
+            "{} ticks, {} with an axis changed by Uncrashed since written{}",
+            self.ticks,
+            self.changed,
+            self.last
+                .map(|(i, w, f)| format!(" (axis {i}: written {w:+.2}, found {f:+.2})"))
+                .unwrap_or_default()
+        );
+        let written = self.written;
+        *self = InjectWatch {
+            written,
+            ..InjectWatch::default()
+        };
+        Some(line)
+    }
+}
+
 /// Client silence beyond which Uncrashed is paused, then closed.
 pub const PAUSE_AFTER_MS: u64 = 5_000;
 pub const EXIT_AFTER_MS: u64 = 30_000;
@@ -106,6 +155,9 @@ pub struct Session {
     /// The last moves table read (kept if GTA died in the middle of a write).
     moves: Box<ucb_proto::MovesTable>,
     injected: Option<[f32; 8]>,
+    /// The mod's axes as last written, and what Uncrashed did with them since (logged once a
+    /// second): ticks, ticks where an axis no longer held what was written, the last such axis.
+    inject_watch: InjectWatch,
     /// Uncrashed's own device reading, taken over while axes are injected: its controller and
     /// its calibration, to give back; and the next check that it did not bind a device again.
     inputs_taken: Option<(Option<UObjectPtr>, crate::drone::Calibration)>,
@@ -156,6 +208,7 @@ impl Session {
             respawn: crate::respawn::Respawn::default(),
             moves: Box::default(),
             injected: None,
+            inject_watch: InjectWatch::default(),
             inputs_taken: None,
             inputs_check_ms: 0,
             track: None,
@@ -560,6 +613,10 @@ impl Session {
             }
         }
         if let Some(axes) = &self.injected {
+            let found = drone.axis_values(&self.ue);
+            if let Some(line) = self.inject_watch.tick(&found, axes, now_ms) {
+                crate::log!("inputs: {line}");
+            }
             drone.set_raw_axes(&self.ue, axes);
         }
         if let Some(w) = world {
@@ -764,6 +821,7 @@ impl Session {
                 let rows = self.shared.track.read();
                 crate::log!("sequence of {} rows replayed", rows.len());
                 self.injected = None;
+                self.inject_watch = InjectWatch::default();
                 self.track = (!rows.is_empty()).then(|| {
                     (
                         rows.iter().map(|r| r.t).collect(),
@@ -773,6 +831,7 @@ impl Session {
             }
             Command::ReleaseAxes => {
                 self.injected = None;
+                self.inject_watch = InjectWatch::default();
                 self.give_back_inputs();
             }
         }
@@ -918,6 +977,26 @@ mod tests {
             Escalate::Terminate
         );
         assert_eq!(escalation(0), Escalate::Wait);
+    }
+
+    #[test]
+    fn inject_watch_counts_axes_changed_between_ticks() {
+        let mut w = InjectWatch::default();
+        let axes = [0.5, 0.0, 0.0, 0.0, -1.0, -1.0, -1.0, -1.0];
+        assert_eq!(w.tick(&[None; 4], &axes, 0), None);
+        // held as written
+        assert_eq!(
+            w.tick(&[Some(0.5), Some(0.0), Some(0.0), Some(0.0)], &axes, 400),
+            None
+        );
+        // yaw changed by someone else
+        let line = w
+            .tick(&[Some(0.5), Some(0.0), Some(0.0), Some(0.9)], &axes, 1000)
+            .unwrap();
+        assert_eq!(
+            line,
+            "3 ticks, 1 with an axis changed by Uncrashed since written (axis 3: written +0.00, found +0.90)"
+        );
     }
 
     #[test]

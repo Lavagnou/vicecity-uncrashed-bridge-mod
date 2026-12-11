@@ -212,7 +212,15 @@ mod reader {
         povs: usize,
         /// Readings missed in a row (unplugged: dropped at the next listing).
         failures: u32,
+        /// The last good reading, held through a few missed ones.
+        last: Option<DIJOYSTATE>,
+        /// When a missed reading was last logged.
+        logged_at: Option<Instant>,
     }
+
+    /// Missed readings in a row through which the last good one is held (about 250 ms): a
+    /// device missing for one reading would read as sticks released, throttle cut.
+    const HOLD: u32 = 64;
 
     fn wide_str(w: &[u16]) -> String {
         let end = w.iter().position(|&c| c == 0).unwrap_or(w.len());
@@ -344,6 +352,8 @@ mod reader {
                 buttons: (caps.dwButtons as usize).min(32),
                 povs: (caps.dwPOVs as usize).min(4),
                 failures: 0,
+                last: None,
+                logged_at: None,
             })
         }
     }
@@ -359,6 +369,7 @@ mod reader {
         match got {
             Ok(()) => {
                 d.failures = 0;
+                d.last = Some(s);
                 Some(s)
             }
             Err(e) => {
@@ -367,7 +378,11 @@ mod reader {
                     let _ = unsafe { d.dev.Acquire() };
                 }
                 d.failures = d.failures.saturating_add(1);
-                None
+                if d.logged_at.is_none_or(|t| t.elapsed().as_secs() >= 5) {
+                    d.logged_at = Some(Instant::now());
+                    tracing::warn!(device = %d.name, code = ?e.code(), missed = d.failures, "device reading missed");
+                }
+                d.last.filter(|_| d.failures <= HOLD)
             }
         }
     }
