@@ -68,6 +68,105 @@ impl InputRanges {
     }
 }
 
+/// How the drone actually moved over a second (diagnostics): its highest turn rate on each axis,
+/// how often each rate reversed sharply (a shaking drone reverses tens of times a second), how
+/// many ticks it was armed, and on how many ticks the sticks' values changed (the pace at which
+/// the flight model sees new commands).
+#[derive(Debug, Default)]
+pub struct MotionStats {
+    last_q: Option<[f32; 4]>,
+    max: [f32; 3],
+    sign: [i8; 3],
+    reversals: [u32; 3],
+    ticks: u32,
+    armed: u32,
+    changed: u32,
+    last_axes: Option<[f32; 4]>,
+    since_ms: Option<u64>,
+}
+
+/// A turn rate counts in a reversal only beyond this (degrees per second).
+const REVERSAL_DEG_S: f32 = 20.0;
+
+/// Body turn rates (roll, pitch, yaw, degrees per second) between two orientations `dt_s`
+/// apart (quaternions x, y, z, w).
+fn body_rates(prev: [f32; 4], cur: [f32; 4], dt_s: f32) -> [f32; 3] {
+    let [ax, ay, az, aw] = [-prev[0], -prev[1], -prev[2], prev[3]];
+    let [bx, by, bz, bw] = cur;
+    let mut q = [
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+        aw * bw - ax * bx - ay * by - az * bz,
+    ];
+    if q[3] < 0.0 {
+        q = q.map(|c| -c);
+    }
+    let n = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt();
+    if n < 1e-9 || dt_s <= 0.0 {
+        return [0.0; 3];
+    }
+    let per_axis = 2.0 * n.atan2(q[3]) / n / dt_s;
+    [q[0], q[1], q[2]].map(|c| (c * per_axis).to_degrees())
+}
+
+impl MotionStats {
+    /// One tick: the drone's orientation, the tick's length, whether it is armed and the four
+    /// sticks' values. Returns the line to log once a second has passed.
+    pub fn add(
+        &mut self,
+        q: [f32; 4],
+        dt_s: f32,
+        armed: bool,
+        axes: [f32; 4],
+        now_ms: u64,
+    ) -> Option<String> {
+        let since = *self.since_ms.get_or_insert(now_ms);
+        self.ticks += 1;
+        self.armed += u32::from(armed);
+        if self.last_axes.is_some_and(|a| a != axes) {
+            self.changed += 1;
+        }
+        self.last_axes = Some(axes);
+        if let Some(prev) = self.last_q {
+            for (i, r) in body_rates(prev, q, dt_s).into_iter().enumerate() {
+                self.max[i] = self.max[i].max(r.abs());
+                if r.abs() > REVERSAL_DEG_S {
+                    let s = if r > 0.0 { 1 } else { -1 };
+                    if self.sign[i] == -s {
+                        self.reversals[i] += 1;
+                    }
+                    self.sign[i] = s;
+                }
+            }
+        }
+        self.last_q = Some(q);
+        if now_ms < since + 1000 {
+            return None;
+        }
+        let line = format!(
+            "turn rates up to roll {:.0} deg/s, pitch {:.0} deg/s, yaw {:.0} deg/s;              reversals roll {}, pitch {}, yaw {}; armed {}/{} ticks; sticks changed on {}/{} ticks",
+            self.max[0],
+            self.max[1],
+            self.max[2],
+            self.reversals[0],
+            self.reversals[1],
+            self.reversals[2],
+            self.armed,
+            self.ticks,
+            self.changed,
+            self.ticks
+        );
+        *self = MotionStats {
+            last_q: self.last_q,
+            last_axes: self.last_axes,
+            sign: self.sign,
+            ..MotionStats::default()
+        };
+        Some(line)
+    }
+}
+
 /// Whether the axes the mod writes stay as written until the next tick.
 #[derive(Debug, Default)]
 pub struct InjectWatch {
@@ -216,11 +315,12 @@ pub struct Session {
     inject_watch: InjectWatch,
     /// What reaches the flight model, logged once a second of flight, whoever reads the devices.
     input_ranges: InputRanges,
+    motion: MotionStats,
     /// The input classes' members were logged (once a session).
     inputs_described: bool,
     /// Uncrashed's own device reading, taken over while axes are injected: its controller and
     /// its calibration, to give back; and the next check that it did not bind a device again.
-    inputs_taken: Option<(Option<UObjectPtr>, crate::drone::Calibration)>,
+    inputs_taken: Option<(Option<UObjectPtr>, crate::drone::SetAside)>,
     inputs_check_ms: u64,
     /// Sequence replayed by the bridge: simulated times and axes.
     track: Option<(Vec<f64>, Vec<[f32; 8]>)>,
@@ -270,6 +370,7 @@ impl Session {
             injected: None,
             inject_watch: InjectWatch::default(),
             input_ranges: InputRanges::default(),
+            motion: MotionStats::default(),
             inputs_described: false,
             inputs_taken: None,
             inputs_check_ms: 0,
@@ -671,7 +772,7 @@ impl Session {
                     drone.bindings(&self.ue)
                 );
                 let saved = drone.take_inputs(&self.ue);
-                crate::log!("inputs: calibration set aside: {saved:?}");
+                crate::log!("inputs: set aside: {saved:?}");
                 crate::log!(
                     "inputs: the mod's controls fly (Uncrashed's device reading set aside)"
                 );
@@ -733,6 +834,23 @@ impl Session {
             );
             self.respawn.placed(pos, yaw);
             state = drone.read_state(&self.ue);
+        }
+        let axes = [
+            state.raw_axes[0],
+            state.raw_axes[1],
+            state.raw_axes[2],
+            state.raw_axes[3],
+        ];
+        if let Some(line) = self
+            .motion
+            .add(state.rot_xyzw, delta_s, state.armed != 0, axes, now_ms)
+        {
+            let who = if self.injected.is_some() {
+                "mod"
+            } else {
+                "Uncrashed"
+            };
+            crate::log!("motion ({who}): {line}");
         }
         state.lens_k = self.lens.tick(&self.ue, now_ms, drone.pawn);
         state.step = self.step;
@@ -1063,6 +1181,44 @@ mod tests {
             Escalate::Terminate
         );
         assert_eq!(escalation(0), Escalate::Wait);
+    }
+
+    #[test]
+    fn motion_measures_turn_rates_reversals_and_stick_updates() {
+        let mut m = MotionStats::default();
+        let yaw_q = |deg: f32| {
+            let h = deg.to_radians() / 2.0;
+            [0.0, 0.0, h.sin(), h.cos()]
+        };
+        let roll_q = |deg: f32| {
+            let h = deg.to_radians() / 2.0;
+            [h.sin(), 0.0, 0.0, h.cos()]
+        };
+        // 90 deg/s of steady yaw, 10 ms ticks, armed, sticks still
+        for i in 0..100u64 {
+            let line = m.add(yaw_q(0.9 * i as f32), 0.01, true, [0.0; 4], i * 10);
+            assert_eq!(line, None, "tick {i}");
+        }
+        let line = m.add(yaw_q(90.0), 0.01, true, [0.0; 4], 1000).unwrap();
+        assert!(line.contains("yaw 90 deg/s"), "{line}");
+        assert!(line.contains("roll 0 deg/s"), "{line}");
+        assert!(line.contains("reversals roll 0, pitch 0, yaw 0"), "{line}");
+        assert!(line.contains("armed 101/101"), "{line}");
+        assert!(line.contains("sticks changed on 0/101"), "{line}");
+        // roll shaking back and forth every tick: 2 degrees each way at 10 ms, sticks moving
+        let mut m = MotionStats::default();
+        for i in 0..=100u64 {
+            let deg = if i % 2 == 0 { 0.0 } else { 2.0 };
+            let axes = [0.0, i as f32 / 100.0, 0.0, 0.0];
+            if let Some(line) = m.add(roll_q(deg), 0.01, false, axes, i * 10) {
+                assert!(line.contains("roll 200 deg/s"), "{line}");
+                assert!(line.contains("reversals roll 99,"), "{line}");
+                assert!(line.contains("armed 0/101"), "{line}");
+                assert!(line.contains("sticks changed on 100/101"), "{line}");
+                return;
+            }
+        }
+        panic!("no line after a second");
     }
 
     #[test]

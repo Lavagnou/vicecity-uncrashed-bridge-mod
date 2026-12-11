@@ -52,6 +52,44 @@ pub struct Drone {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Calibration(Vec<(&'static str, Vec<f32>)>);
 
+/// How Uncrashed had bound one of the driven buttons: device button or axis (-1: none), the
+/// range of an axis read as a button, inversion.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ButtonBinding {
+    pub button: i32,
+    pub axis: i32,
+    pub range: (f32, f32),
+    pub inverted: bool,
+}
+
+impl ButtonBinding {
+    /// The `UVirtualButton` initializer that binds it again: function, device number parameter
+    /// and that number.
+    #[must_use]
+    pub fn initializer(&self) -> (&'static str, &'static str, i32) {
+        if self.axis >= 0 {
+            ("InitializeFromAxis", "InAxisID", self.axis)
+        } else {
+            ("InitializeFromButton", "InButtonID", self.button)
+        }
+    }
+}
+
+/// Uncrashed's own bindings of the driven axes (device axis, inverted) and buttons, read before
+/// the mod's controls take over and given back exactly as they were.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Bindings {
+    pub axes: [Option<(i32, bool)>; 4],
+    pub buttons: [Option<ButtonBinding>; 4],
+}
+
+/// What the mod sets aside while its own controls fly, to give it back afterwards.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SetAside {
+    pub calibration: Calibration,
+    pub bindings: Bindings,
+}
+
 /// Identity calibration: the mod sends calibrated values.
 #[must_use]
 pub fn neutral(name: &str, len: usize) -> Vec<f32> {
@@ -293,7 +331,8 @@ impl Drone {
     /// turtle, reset and respawn-point buttons are cleared and its calibration made neutral, in memory for this
     /// session only: never saved, the bridge refuses Uncrashed any write to the player's files
     /// (`save_guard`; Uncrashed saves a device's bindings as they stand when it sees it again). Returns the calibration to give back.
-    pub fn take_inputs(&self, ue: &Ue) -> Calibration {
+    pub fn take_inputs(&self, ue: &Ue) -> SetAside {
+        let bindings = self.read_bindings(ue);
         for a in self.axes.iter().flatten() {
             method(ue, *a, "Initialize", |c| {
                 c.set("InAxisID", -1i32).set("InInverted", false);
@@ -319,20 +358,79 @@ impl Drone {
                 }
             }
         }
-        Calibration(saved)
+        SetAside {
+            calibration: Calibration(saved),
+            bindings,
+        }
     }
 
-    /// Uncrashed reads the devices again with its own settings and calibration.
-    pub fn give_back_inputs(&self, ue: &Ue, saved: &Calibration) {
+    /// Uncrashed reads the devices again with its own settings and calibration: its bindings
+    /// are put back as they were before the mod's controls took over (`BindAxes` alone leaves
+    /// the axes unbound).
+    pub fn give_back_inputs(&self, ue: &Ue, saved: &SetAside) {
         if let Some(c) = self.controller {
-            for (name, v) in &saved.0 {
+            for (name, v) in &saved.calibration.0 {
                 set_float_array(ue, c, name, v);
             }
         }
         if let Some(i) = self.inputs {
             method(ue, i, "BindAxes", |_| {});
             method(ue, i, "BindButtons", |_| {});
+        }
+        self.restore_bindings(ue, &saved.bindings);
+        if let Some(i) = self.inputs {
             method(ue, i, "RebuildHelpers", |_| {});
+        }
+    }
+
+    /// The driven axes' and buttons' bindings as Uncrashed holds them now.
+    pub fn read_bindings(&self, ue: &Ue) -> Bindings {
+        let int = |o: UObjectPtr, f: &str| {
+            method(ue, o, f, |_| {}).and_then(|c| c.get::<i32>("ReturnValue"))
+        };
+        let inverted = |o: UObjectPtr| {
+            method(ue, o, "GetInverted", |_| {})
+                .and_then(|c| c.get::<bool>("ReturnValue"))
+                .unwrap_or(false)
+        };
+        Bindings {
+            axes: self
+                .axes
+                .map(|a| a.and_then(|a| Some((int(a, "GetAxisID")?, inverted(a))))),
+            buttons: self.buttons.map(|b| {
+                let b = b?;
+                let range = method(ue, b, "GetRange", |_| {})
+                    .and_then(|c| Some((c.get::<f32>("OutMin")?, c.get::<f32>("OutMax")?)))
+                    .unwrap_or((-0.5, 0.5));
+                Some(ButtonBinding {
+                    button: int(b, "GetButtonID")?,
+                    axis: int(b, "GetAxisID").unwrap_or(-1),
+                    range,
+                    inverted: inverted(b),
+                })
+            }),
+        }
+    }
+
+    /// Binds the driven axes and buttons as `bindings` says.
+    fn restore_bindings(&self, ue: &Ue, bindings: &Bindings) {
+        for (a, bound) in self.axes.iter().zip(&bindings.axes) {
+            if let (Some(a), Some((id, inv))) = (a, bound) {
+                method(ue, *a, "Initialize", |c| {
+                    c.set("InAxisID", *id).set("InInverted", *inv);
+                });
+            }
+        }
+        for (b, bound) in self.buttons.iter().zip(&bindings.buttons) {
+            if let (Some(b), Some(bound)) = (b, bound) {
+                let (func, param, id) = bound.initializer();
+                method(ue, *b, func, |c| {
+                    c.set(param, id)
+                        .set("InRangeMin", bound.range.0)
+                        .set("InRangeMax", bound.range.1)
+                        .set("InInverted", bound.inverted);
+                });
+            }
         }
     }
 }
@@ -397,6 +495,27 @@ mod tests {
         assert_eq!(neutral("CalibStickMin", 4), [-1.0; 4]);
         assert_eq!(neutral("CalibStickMax", 2), [1.0; 2]);
         assert_eq!(neutral("Center_Pos", 3), [0.0; 3]);
+    }
+
+    #[test]
+    fn buttons_bound_again_the_way_uncrashed_had_them() {
+        let b = |button, axis| ButtonBinding {
+            button,
+            axis,
+            range: (-1.0, 1.0),
+            inverted: false,
+        };
+        assert_eq!(
+            b(3, -1).initializer(),
+            ("InitializeFromButton", "InButtonID", 3)
+        );
+        // a switch read as an axis
+        assert_eq!(b(-1, 5).initializer(), ("InitializeFromAxis", "InAxisID", 5));
+        // unbound: stays unbound
+        assert_eq!(
+            b(-1, -1).initializer(),
+            ("InitializeFromButton", "InButtonID", -1)
+        );
     }
 
     #[test]
