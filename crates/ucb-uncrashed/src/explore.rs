@@ -87,6 +87,9 @@ pub struct Explorer {
     /// `search` in the trigger file: properties and functions named after the settings looked
     /// for, with the live settings objects, 5 s into the flight.
     search_only: bool,
+    /// `video` in the trigger file: what Uncrashed declares and holds about its video signal
+    /// (analog or digital), at the main menu and 5 s into the flight.
+    video_only: bool,
     /// `drones` in the trigger file: Uncrashed's flight settings read, a user build loaded and
     /// the settings changed in memory, step by step from 5 s into the flight.
     drones_only: bool,
@@ -119,6 +122,9 @@ impl Explorer {
         let search_only = dir.as_ref().is_some_and(|d| {
             std::fs::read_to_string(d.join("ucb-explore.txt")).is_ok_and(|s| s.contains("search"))
         });
+        let video_only = dir.as_ref().is_some_and(|d| {
+            std::fs::read_to_string(d.join("ucb-explore.txt")).is_ok_and(|s| s.contains("video"))
+        });
         let builds = dir.as_ref().is_some_and(|d| {
             std::fs::read_to_string(d.join("ucb-explore.txt")).is_ok_and(|s| s.contains("builds"))
         });
@@ -150,6 +156,7 @@ impl Explorer {
             inputs_only,
             capture_only,
             search_only,
+            video_only,
             drones_only,
             drones_step: 0,
             builds,
@@ -352,6 +359,24 @@ impl Explorer {
                 let _ = std::fs::write(dir.join(file), &log);
                 crate::log!("explore: drones step {} written", self.drones_step);
                 self.drones_step += 1;
+            }
+            return;
+        }
+        if self.video_only {
+            if !self.menu_done {
+                self.menu_done = true;
+                let mut log = String::new();
+                video_search(ue, &mut log);
+                let _ = std::fs::write(dir.join("ucb-explore-video-menu.txt"), &log);
+                crate::log!("explore: video written (menu)");
+            }
+            if flying && !self.flight_done && self.flying_since.is_some_and(|s| now_ms >= s + 5000)
+            {
+                self.flight_done = true;
+                let mut log = String::new();
+                video_search(ue, &mut log);
+                let _ = std::fs::write(dir.join("ucb-explore-video.txt"), &log);
+                crate::log!("explore: video written (flight)");
             }
             return;
         }
@@ -845,6 +870,166 @@ fn searched(name: &str) -> bool {
         .filter(|c| !c.is_whitespace())
         .collect();
     SEARCH_WORDS.iter().any(|w| n.contains(w))
+}
+
+/// Names about the video signal (analog or digital FPV video).
+const VIDEO_WORDS: &[&str] = &[
+    "video",
+    "signal",
+    "analog",
+    "digital",
+    "noise",
+    "static",
+    "glitch",
+    "grain",
+    "scanline",
+    "interfer",
+    "blendable",
+    "postprocess",
+    "vtx",
+    "goggle",
+    "snow",
+];
+
+fn video_named(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    VIDEO_WORDS.iter().any(|w| n.contains(w))
+}
+
+/// What Uncrashed declares and holds about its video signal: enums, properties and functions
+/// named after it, the live objects and materials named after it with their values, the
+/// cameras (their post process settings), and the objects that hold settings.
+pub fn video_search(ue: &Ue, out: &mut String) {
+    let l = ue.layout();
+    let (mut enums, mut fields, mut funcs, mut live, mut cams, mut settings) = (
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    );
+    for o in ue.objects() {
+        let (Some(class), Some(name)) = (ue.class_of(o), ue.name_of(o)) else {
+            continue;
+        };
+        let Some(cname) = ue.name_of(class) else {
+            continue;
+        };
+        let path = ue.path_name(o);
+        match cname.as_str() {
+            "Enum" | "UserDefinedEnum" if video_named(&name) && uncrashed_path(&path) => {
+                enums.push(o);
+            }
+            "Class"
+            | "BlueprintGeneratedClass"
+            | "WidgetBlueprintGeneratedClass"
+            | "ScriptStruct"
+            | "UserDefinedStruct" => {
+                if !uncrashed_path(&path) {
+                    continue;
+                }
+                let mut f = mem::ptr(o.0 + l.struct_child_props);
+                let mut n = 0;
+                while let Some(p) = f {
+                    let pname = prop_name(ue, p);
+                    if video_named(&pname) {
+                        fields.push(format!(
+                            "{path} :: {:#06x} {pname} : {}",
+                            prop_offset(ue, p),
+                            type_desc(ue, p)
+                        ));
+                    }
+                    n += 1;
+                    if n > 4096 {
+                        break;
+                    }
+                    f = mem::ptr(p + l.ffield_next);
+                }
+            }
+            "Function" | "DelegateFunction" => {
+                if uncrashed_path(&path)
+                    && video_named(&name)
+                    && !name.starts_with("ExecuteUbergraph")
+                {
+                    funcs.push(format!(
+                        "{path}
+      {}",
+                        signature(ue, o)
+                    ));
+                }
+            }
+            _ => {
+                if path.contains("Default__") {
+                    continue;
+                }
+                let c = cname.to_ascii_lowercase();
+                if c == "cameracomponent" || c == "scenecapturecomponent2d" {
+                    cams.push(o);
+                } else if video_named(&cname)
+                    || (c.contains("material") || c.contains("widget") || c.starts_with("w_"))
+                        && video_named(&path)
+                {
+                    live.push(o);
+                } else if c.contains("savegame")
+                    || c.contains("setting")
+                    || c.contains("gameinstance")
+                {
+                    settings.push(o);
+                }
+            }
+        }
+    }
+    let _ = writeln!(out, "# enums ({})", enums.len());
+    for &e in &enums {
+        let _ = write!(out, "{} :", ue.path_name(e));
+        let data = mem::ptr(e.0 + ENUM_NAMES).unwrap_or(0);
+        let num = mem::read::<i32>(e.0 + ENUM_NAMES + 8)
+            .unwrap_or(0)
+            .clamp(0, 200) as usize;
+        for i in 0..num {
+            let name = ue.fname_at(data + 16 * i).unwrap_or_else(|| "?".into());
+            let value = mem::read::<i64>(data + 16 * i + 8).unwrap_or(-1);
+            let _ = write!(out, " {name}={value}");
+        }
+        let _ = writeln!(out);
+    }
+    let _ = writeln!(
+        out,
+        "
+# properties ({})",
+        fields.len()
+    );
+    for f in &fields {
+        let _ = writeln!(out, "  {f}");
+    }
+    let _ = writeln!(
+        out,
+        "
+# functions ({})",
+        funcs.len()
+    );
+    for f in &funcs {
+        let _ = writeln!(out, "  {f}");
+    }
+    for (title, list, depth) in [
+        ("live objects named after the video", &live, 2),
+        ("cameras", &cams, 3),
+        ("settings objects", &settings, 1),
+    ] {
+        let _ = writeln!(
+            out,
+            "
+# {title} ({})",
+            list.len()
+        );
+        for &o in list.iter().take(200) {
+            let _ = writeln!(out, "## {}", ue.full_name(o));
+            if let Some(class) = ue.class_of(o) {
+                values(ue, out, class, o.0, 1, depth);
+            }
+        }
+    }
 }
 
 /// Uncrashed's own types (not the engine's).

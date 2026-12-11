@@ -40,6 +40,7 @@ Built by the same `-Dev`. Each tool waits for its file next to the bridge
 | Tool | Enabled by | What it does |
 |---|---|---|
 | Explorer (`explore.rs`) | `ucb-explore.txt` | Dumps what Uncrashed declares (data tables, enums, classes, live objects) through runtime reflection, once at the main menu and once in flight, to `ucb-explore-<when>.txt`. Its lines pick extra dumps (`search`, `drones`, ...). |
+| Video signal search (`explore.rs`) | line `video` | What Uncrashed declares and holds about its video signal (analog or digital): enums, properties, functions, live objects and materials named after it, cameras, settings objects; at the main menu and 5 s into the flight, to `ucb-explore-video-menu.txt` and `ucb-explore-video.txt`. |
 | Collision probe (`explore_collisions.rs`) | line `collisions` | In flight: the cost of building collisions of 2 000 to 100 000 triangles, and how they hold. |
 | OSD capture probe (`capture_probe.rs`) | line `capture` | Whether Uncrashed's own OSD can be taken as an image: two half-size BMPs and statistics. |
 | Lens measurement (`lens_test.rs`) | `ucb-lens-test.txt` | Uncrashed's lens shown in phases for `ucb-bench --capture` (see `docs/testing/lens.md`). |
