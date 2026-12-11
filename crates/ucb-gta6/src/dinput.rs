@@ -231,10 +231,33 @@ mod reader {
     unsafe extern "system" fn on_axis(o: *mut DIDEVICEOBJECTINSTANCEW, ctx: *mut c_void) -> BOOL {
         // SAFETY: as in `on_device`.
         unsafe {
-            let list = &mut *ctx.cast::<Vec<u32>>();
-            list.push((*o).dwOfs);
+            let list = &mut *ctx.cast::<Vec<GUID>>();
+            list.push((*o).guidType);
         }
         BOOL(1)
+    }
+
+    /// Where the axes of these types land in `DIJOYSTATE`, in its order: the offsets
+    /// `EnumObjects` gives are the device's own, not the data format's. Sliders take the two
+    /// slider places in turn; what has no place is left out.
+    pub(super) fn format_offsets(types: &[GUID]) -> Vec<u32> {
+        let mut sliders = 0u32;
+        let mut out: Vec<u32> = types
+            .iter()
+            .filter_map(|g| {
+                if *g == GUID_Slider {
+                    sliders += 1;
+                    return (sliders <= 2).then(|| 24 + (sliders - 1) * 4);
+                }
+                AXIS_GUIDS[..6]
+                    .iter()
+                    .position(|a| a == g)
+                    .map(|i| i as u32 * 4)
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     fn create() -> Option<IDirectInput8W> {
@@ -297,12 +320,9 @@ mod reader {
             };
             // a device without axes refuses it: its buttons still count
             let _ = dev.SetProperty(DIPROP_RANGE as *const GUID, &mut range.diph);
-            let mut axes: Vec<u32> = Vec::new();
-            let _ = dev.EnumObjects(Some(on_axis), (&raw mut axes).cast(), DIDFT_AXIS);
-            // only the axes of the format (a third slider has no place in it)
-            axes.retain(|&o| o < 32);
-            axes.sort_unstable();
-            axes.dedup();
+            let mut types: Vec<GUID> = Vec::new();
+            let _ = dev.EnumObjects(Some(on_axis), (&raw mut types).cast(), DIDFT_AXIS);
+            let axes = format_offsets(&types);
             let mut caps = DIDEVCAPS {
                 dwSize: size_of::<DIDEVCAPS>() as u32,
                 ..Default::default()
@@ -396,6 +416,87 @@ mod reader {
         }
     }
 
+    /// Raw readings of every device, for 20 s, on this thread:
+    /// `cargo test -p ucb-gta6 dinput_raw -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs a gamepad or a radio plugged in"]
+    fn dinput_raw() {
+        let (Some(di), Some(hwnd)) = (create(), own_window()) else {
+            panic!("no DirectInput");
+        };
+        let mut objs = joystick_format();
+        let mut format = DIDATAFORMAT {
+            dwSize: size_of::<DIDATAFORMAT>() as u32,
+            dwObjSize: size_of::<DIOBJECTDATAFORMAT>() as u32,
+            dwFlags: DIDF_ABSAXIS,
+            dwDataSize: size_of::<DIJOYSTATE>() as u32,
+            dwNumObjs: objs.len() as u32,
+            rgodf: objs.as_mut_ptr(),
+        };
+        let mut found: Vec<(GUID, String)> = Vec::new();
+        unsafe {
+            di.EnumDevices(
+                DI8DEVCLASS_GAMECTRL,
+                Some(on_device),
+                (&raw mut found).cast(),
+                DIEDFL_ATTACHEDONLY,
+            )
+            .unwrap();
+        }
+        let mut devs: Vec<Device> = found
+            .into_iter()
+            .filter_map(|(g, n)| open(&di, g, n, hwnd, &mut format))
+            .collect();
+        unsafe extern "system" fn show(o: *mut DIDEVICEOBJECTINSTANCEW, _: *mut c_void) -> BOOL {
+            unsafe {
+                println!(
+                    "  object {:?} ofs {} type {:#x} name {}",
+                    (*o).guidType,
+                    (*o).dwOfs,
+                    (*o).dwType,
+                    wide_str(&(*o).tszName)
+                );
+            }
+            BOOL(1)
+        }
+        for d in &devs {
+            println!("{}: axes at {:?}", d.name, d.axes);
+            unsafe {
+                let _ = d
+                    .dev
+                    .EnumObjects(Some(show), std::ptr::null_mut(), DIDFT_AXIS);
+            }
+        }
+        for _ in 0..2 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            pump();
+            for d in &mut devs {
+                let mut s = DIJOYSTATE::default();
+                let (poll, get) = unsafe {
+                    (
+                        d.dev.Poll(),
+                        d.dev
+                            .GetDeviceState(size_of::<DIJOYSTATE>() as u32, (&raw mut s).cast()),
+                    )
+                };
+                println!(
+                    "{}: poll {:?} get {:?} x {} y {} z {} rx {} ry {} rz {} s {:?} b0..4 {:?}",
+                    d.name,
+                    poll.err().map(|e| e.code()),
+                    get.err().map(|e| e.code()),
+                    s.lX,
+                    s.lY,
+                    s.lZ,
+                    s.lRx,
+                    s.lRy,
+                    s.lRz,
+                    s.rglSlider,
+                    &s.rgbButtons[..4]
+                );
+            }
+        }
+    }
+
     pub fn run() {
         let (Some(di), Some(hwnd)) = (create(), own_window()) else {
             return;
@@ -440,10 +541,17 @@ mod reader {
                     }
                 }
             }
-            let names: Vec<String> = devices.iter().map(|d| d.name.clone()).collect();
+            // a gamepad's extra interfaces without anything to read are left out
+            let readable = |d: &Device| !d.axes.is_empty() || d.buttons > 0 || d.povs > 0;
+            let names: Vec<String> = devices
+                .iter()
+                .filter(|d| readable(d))
+                .map(|d| d.name.clone())
+                .collect();
             let names = super::unique_names(&names);
             let pads: Vec<PadSnapshot> = devices
                 .iter_mut()
+                .filter(|d| readable(d))
                 .zip(names)
                 .filter_map(|(d, name)| {
                     let s = read(d)?;
@@ -482,22 +590,45 @@ mod tests {
     #[ignore = "needs a gamepad or a radio plugged in"]
     fn dinput_reads_the_devices() {
         let _ = snapshot();
-        let until = Instant::now() + Duration::from_secs(5);
+        let secs = std::env::var("UCB_DINPUT_SECS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(5);
+        let until = Instant::now() + Duration::from_secs(secs);
         let mut last = Vec::new();
+        let mut shown = std::collections::HashMap::new();
         while Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(100));
             last = snapshot();
             for p in &last {
-                let axes: Vec<String> = p.axes.iter().map(|a| format!("{a:+.2}")).collect();
+                let axes: Vec<String> = p.axes.iter().map(|a| format!("{a:+.1}")).collect();
                 let pressed: Vec<usize> = (0..p.buttons.len()).filter(|&i| p.buttons[i]).collect();
-                println!(
-                    "{}: axes [{}] buttons down {pressed:?}",
+                let line = format!(
+                    "{}: {} buttons, axes [{}] down {pressed:?}",
                     p.device,
+                    p.buttons.len(),
                     axes.join(" ")
                 );
+                if shown.get(&p.device) != Some(&line) {
+                    println!("{line}");
+                    shown.insert(p.device.clone(), line);
+                }
             }
         }
         assert!(!last.is_empty(), "no device read");
+    }
+
+    /// A RadioMaster TX15 lists Rz, Z, Y, X (device offsets 0, 4, 8, 12): read as X, Y, Z, Rz.
+    #[cfg(windows)]
+    #[test]
+    fn axes_placed_by_their_type() {
+        use windows::Win32::Devices::HumanInterfaceDevice::{
+            GUID_RzAxis, GUID_Slider, GUID_XAxis, GUID_YAxis, GUID_ZAxis,
+        };
+        let radio = [GUID_RzAxis, GUID_ZAxis, GUID_YAxis, GUID_XAxis];
+        assert_eq!(reader::format_offsets(&radio), vec![0, 4, 8, 20]);
+        let sliders = [GUID_Slider, GUID_XAxis, GUID_Slider, GUID_Slider];
+        assert_eq!(reader::format_offsets(&sliders), vec![0, 24, 28]);
     }
 
     #[test]
