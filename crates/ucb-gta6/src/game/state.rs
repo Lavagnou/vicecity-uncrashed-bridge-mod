@@ -79,8 +79,7 @@ pub struct ModState {
     thumbs: Option<std::sync::mpsc::Receiver<(usize, egui::ColorImage)>>,
     osd: OsdFrame,
     clock: Instant,
-    /// The mod's flight controls, frame after frame, and whether the bridge holds them.
-    pilot: controls::Pilot,
+    /// The mod's flight controls handed to the bridge's thread.
     inputs_on: bool,
     /// GTA's city around the drone, read while flying (phase 3).
     city: Option<crate::game::collision::CityCache>,
@@ -101,8 +100,6 @@ pub struct ModState {
     idle_close: crate::lifecycle::IdleClose,
     /// Uncrashed launched with the game, if the player asked for it.
     launch_with_game: crate::lifecycle::LaunchWithGame,
-    /// What the mod's controls sent, logged once a second of flight.
-    input_stats: controls::InputStats,
 }
 
 impl ModState {
@@ -133,7 +130,6 @@ impl ModState {
             thumbs: None,
             osd: OsdFrame::new(),
             clock: Instant::now(),
-            pilot: controls::Pilot::default(),
             inputs_on: false,
             city: None,
             dev: crate::game::dev::DevProbes::new(),
@@ -145,7 +141,6 @@ impl ModState {
             move_guard: crate::game::game_move::MoveGuard::default(),
             idle_close: crate::lifecycle::IdleClose::default(),
             launch_with_game: crate::lifecycle::LaunchWithGame::default(),
-            input_stats: controls::InputStats::default(),
         }
     }
 
@@ -717,28 +712,11 @@ impl ModState {
             );
             bridge.send(Request::SetPaused(p));
         }
-        // the mod's controls: the device flying, read each frame
-        match self.settings.controls.active() {
-            Some((device, c)) => {
-                let read = controls::sample(device, c, &crate::pads::snapshot());
-                let now_ms = self.clock.elapsed().as_millis() as u64;
-                if let Some(line) = self.input_stats.add(read.as_ref(), now_ms) {
-                    tracing::info!(target: "inputs", "{line}");
-                }
-                let s = read.unwrap_or_else(controls::Sample::failsafe);
-                let (axes, back) = self.pilot.frame(&s, now_ms);
-                bridge.send(Request::Inputs(Some(axes)));
-                if back {
-                    bridge.send(Request::BackToStart);
-                    tracing::info!("reset pressed twice: back to the takeoff point");
-                }
-                self.inputs_on = true;
-            }
-            None if self.inputs_on => {
-                bridge.send(Request::Inputs(None));
-                self.inputs_on = false;
-            }
-            None => {}
+        // the mod's controls: the device flying, read by the bridge's thread at its own pace
+        let active = self.settings.controls.active();
+        if active.is_some() || self.inputs_on {
+            bridge.set_controls(active);
+            self.inputs_on = active.is_some();
         }
         if let Some(s) = bridge.latest() {
             self.last_drone = Some(s);
@@ -860,6 +838,7 @@ impl ModState {
     /// End of flight: Uncrashed paused, character given back, inputs handed back to the game.
     fn leave(&mut self, why: Option<&str>) {
         if let Some(b) = &self.bridge {
+            b.set_controls(None);
             b.send(Request::Land);
         }
         self.give_back_player();
@@ -870,7 +849,6 @@ impl ModState {
         self.inputs_on = false;
         // the bridge keeps the bodies; the next flight copies the city again
         self.city = None;
-        self.pilot = controls::Pilot::default();
         if let Some(why) = why {
             self.say(why);
         }

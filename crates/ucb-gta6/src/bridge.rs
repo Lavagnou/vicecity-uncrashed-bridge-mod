@@ -762,6 +762,9 @@ pub fn start_session(
 #[derive(Default)]
 struct Shared {
     requests: Vec<Request>,
+    /// The device flying and its mapping while the mod's controls fly: read by the client
+    /// thread on each of its turns, at the device's own pace rather than the game's frames.
+    controls: Option<(String, crate::controls::DeviceControls)>,
     state: Option<Uncrashed>,
     latest: Option<DroneState>,
     osd: Option<OsdTable>,
@@ -858,6 +861,21 @@ impl Bridge {
         self.latest.lock().ok().and_then(|s| *s)
     }
 
+    /// The mod's controls fly with this device and mapping (`None`: Uncrashed reads the devices
+    /// itself), read by the client thread at the device's pace.
+    pub fn set_controls(&self, controls: Option<(&str, &crate::controls::DeviceControls)>) {
+        if let Ok(mut s) = self.shared.lock() {
+            let same = match (&s.controls, controls) {
+                (Some((d, c)), Some((d2, c2))) => d == d2 && c == c2,
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                s.controls = controls.map(|(d, c)| (d.to_owned(), c.clone()));
+            }
+        }
+    }
+
     /// Uncrashed's OSD, while flying (copied with the state by `latest`).
     pub fn osd(&self) -> Option<OsdTable> {
         self.osd.lock().ok().and_then(|s| *s)
@@ -877,16 +895,61 @@ fn now_ms() -> u64 {
     unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() }
 }
 
+/// The mod's controls, read on the client thread's turns (every [`FAST_TURN`] in flight): the
+/// game draws 30 frames a second, unevenly, and Uncrashed's flight controller (feedforward, RC
+/// smoothing) shakes on sticks that move in such steps.
+#[derive(Default)]
+struct ControlsReader {
+    pilot: crate::controls::Pilot,
+    stats: crate::controls::InputStats,
+    on: bool,
+}
+
+impl ControlsReader {
+    fn turn(
+        &mut self,
+        controls: Option<&(String, crate::controls::DeviceControls)>,
+        client: &mut Client<GameSession>,
+    ) {
+        use crate::controls::{Pilot, Sample, sample};
+        match controls {
+            Some((device, c)) => {
+                let read = sample(device, c, &crate::pads::snapshot());
+                let now = now_ms();
+                if let Some(line) = self.stats.add(read.as_ref(), now) {
+                    tracing::info!(target: "inputs", "{line}");
+                }
+                let s = read.unwrap_or_else(Sample::failsafe);
+                let (axes, back) = self.pilot.frame(&s, now);
+                client.handle(Request::Inputs(Some(axes)));
+                if back {
+                    client.handle(Request::BackToStart);
+                    tracing::info!("reset pressed twice: back to the takeoff point");
+                }
+                self.on = true;
+            }
+            None if self.on => {
+                client.handle(Request::Inputs(None));
+                self.pilot = Pilot::default();
+                self.on = false;
+            }
+            None => {}
+        }
+    }
+}
+
 fn run(bridge_dll: &Path, shared: &Mutex<Shared>) {
     let mut client: Client<GameSession> = Client::new();
+    let mut reader = ControlsReader::default();
     loop {
-        let requests = shared
+        let (requests, controls) = shared
             .lock()
-            .map(|mut s| std::mem::take(&mut s.requests))
+            .map(|mut s| (std::mem::take(&mut s.requests), s.controls.clone()))
             .unwrap_or_default();
         for r in requests {
             client.handle(r);
         }
+        reader.turn(controls.as_ref(), &mut client);
         if client.wants_start() {
             if let Ok(mut s) = shared.lock() {
                 s.state = Some(Uncrashed::Starting);
