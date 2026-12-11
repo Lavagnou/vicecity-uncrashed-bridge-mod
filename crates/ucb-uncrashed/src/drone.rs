@@ -83,12 +83,6 @@ pub struct Bindings {
     pub buttons: [Option<ButtonBinding>; 4],
 }
 
-/// The range Uncrashed gives the buttons it binds to a device button. The mod's controls used
-/// the range of an unbound button (-0.5 to 0.5), suspected of making a released button read as
-/// held down (turtle mode on in flight: the drone shook, then spun); the log's "down" values
-/// tell.
-pub const BOUND_BUTTON_RANGE: (f32, f32) = (0.5, 1.0);
-
 /// What the mod sets aside while its own controls fly, to give it back afterwards.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SetAside {
@@ -332,32 +326,21 @@ impl Drone {
             method(ue, a, "GetAxisID", |_| {})
                 .and_then(|c| c.get::<i32>("ReturnValue"))
                 .is_some_and(|id| id >= 0)
-        }) || self.buttons.iter().flatten().any(|&b| {
-            ["GetButtonID", "GetAxisID"].iter().any(|f| {
-                method(ue, b, f, |_| {})
-                    .and_then(|c| c.get::<i32>("ReturnValue"))
-                    .is_some_and(|id| id >= 0)
-            })
         })
     }
 
-    /// The mod's controls fly: Uncrashed's own device bindings of the four axes and of the arm,
-    /// turtle, reset and respawn-point buttons are cleared and its calibration made neutral, in memory for this
-    /// session only: never saved, the bridge refuses Uncrashed any write to the player's files
-    /// (`save_guard`; Uncrashed saves a device's bindings as they stand when it sees it again). Returns the calibration to give back.
+    /// The mod's controls fly: Uncrashed's own device bindings of the four axes are cleared and
+    /// its calibration made neutral, in memory for this session only: never saved, the bridge
+    /// refuses Uncrashed any write to the player's files (`save_guard`; Uncrashed saves a
+    /// device's bindings as they stand when it sees it again). The arm, turtle, reset and
+    /// respawn-point buttons keep their device bindings (the mod writes them every tick all the
+    /// same): unbound, the drone armed by itself with the arm switch off, then shook until the
+    /// switch was on. Returns what to give back.
     pub fn take_inputs(&self, ue: &Ue) -> SetAside {
         let bindings = self.read_bindings(ue);
         for a in self.axes.iter().flatten() {
             method(ue, *a, "Initialize", |c| {
                 c.set("InAxisID", -1i32).set("InInverted", false);
-            });
-        }
-        for b in self.buttons.iter().flatten() {
-            method(ue, *b, "InitializeFromButton", |c| {
-                c.set("InButtonID", -1i32)
-                    .set("InRangeMin", BOUND_BUTTON_RANGE.0)
-                    .set("InRangeMax", BOUND_BUTTON_RANGE.1)
-                    .set("InInverted", false);
             });
         }
         if let Some(i) = self.inputs {
