@@ -83,6 +83,12 @@ pub struct Bindings {
     pub buttons: [Option<ButtonBinding>; 4],
 }
 
+/// The range Uncrashed gives the buttons it binds to a device button. The mod's controls used
+/// the range of an unbound button (-0.5 to 0.5), suspected of making a released button read as
+/// held down (turtle mode on in flight: the drone shook, then spun); the log's "down" values
+/// tell.
+pub const BOUND_BUTTON_RANGE: (f32, f32) = (0.5, 1.0);
+
 /// What the mod sets aside while its own controls fly, to give it back afterwards.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SetAside {
@@ -247,8 +253,8 @@ impl Drone {
 
     /// What reaches the flight model, read back (diagnostics): the four virtual axes, the four
     /// driven buttons as axes, the drone's `RawInputs` (throttle, roll, pitch, yaw); NaN unread.
-    pub fn input_probe(&self, ue: &Ue) -> [f32; 12] {
-        let mut v = [f32::NAN; 12];
+    pub fn input_probe(&self, ue: &Ue) -> [f32; crate::session::PROBED.len()] {
+        let mut v = [f32::NAN; crate::session::PROBED.len()];
         for (i, a) in self.axes.iter().enumerate() {
             if let Some(x) = a.and_then(|a| {
                 method(ue, a, "GetValue", |_| {}).and_then(|c| c.get::<f32>("ReturnValue"))
@@ -267,7 +273,15 @@ impl Drone {
             .property_offset(self.class, "RawInputs")
             .and_then(|o| mem::read::<[f32; 4]>(self.pawn.0 + o))
         {
-            v[8..].copy_from_slice(&raw);
+            v[8..12].copy_from_slice(&raw);
+        }
+        // the buttons as Uncrashed itself reads them
+        for (i, b) in self.buttons.iter().enumerate() {
+            if let Some(down) = b.and_then(|b| {
+                method(ue, b, "IsDown", |_| {}).and_then(|c| c.get::<bool>("ReturnValue"))
+            }) {
+                v[12 + i] = f32::from(u8::from(down));
+            }
         }
         v
     }
@@ -341,8 +355,8 @@ impl Drone {
         for b in self.buttons.iter().flatten() {
             method(ue, *b, "InitializeFromButton", |c| {
                 c.set("InButtonID", -1i32)
-                    .set("InRangeMin", -0.5f32)
-                    .set("InRangeMax", 0.5f32)
+                    .set("InRangeMin", BOUND_BUTTON_RANGE.0)
+                    .set("InRangeMax", BOUND_BUTTON_RANGE.1)
                     .set("InInverted", false);
             });
         }

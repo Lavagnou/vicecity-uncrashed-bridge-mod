@@ -21,7 +21,7 @@ pub struct InputRanges {
 }
 
 /// Names of the values of `Drone::input_probe`, in order.
-const PROBED: [&str; 12] = [
+pub const PROBED: [&str; 16] = [
     "throttle",
     "roll",
     "pitch",
@@ -34,15 +34,19 @@ const PROBED: [&str; 12] = [
     "raw roll",
     "raw pitch",
     "raw yaw",
+    "arm down",
+    "turtle down",
+    "reset down",
+    "respawn down",
 ];
 
 impl InputRanges {
     /// One reading; returns the line to log once a second has passed.
-    pub fn add(&mut self, v: &[f32; 12], now_ms: u64) -> Option<String> {
+    pub fn add(&mut self, v: &[f32; PROBED.len()], now_ms: u64) -> Option<String> {
         let since = *self.since_ms.get_or_insert(now_ms);
         if self.low.is_empty() {
-            self.low = vec![f32::INFINITY; 12];
-            self.high = vec![f32::NEG_INFINITY; 12];
+            self.low = vec![f32::INFINITY; PROBED.len()];
+            self.high = vec![f32::NEG_INFINITY; PROBED.len()];
         }
         for (i, x) in v.iter().enumerate().filter(|(_, x)| !x.is_nan()) {
             self.low[i] = self.low[i].min(*x);
@@ -1224,17 +1228,23 @@ mod tests {
     #[test]
     fn input_ranges_once_a_second() {
         let mut r = InputRanges::default();
-        let mut v = [f32::NAN; 12];
+        let mut v = [f32::NAN; PROBED.len()];
         v[3] = 0.5;
         assert_eq!(r.add(&v, 0), None);
         v[3] = -0.25;
         v[11] = 1.0;
+        v[13] = 1.0;
         let line = r.add(&v, 1000).unwrap();
         assert!(
             line.starts_with("throttle -, roll -, pitch -, yaw -0.25..+0.50, arm -"),
             "{line}"
         );
-        assert!(line.ends_with("raw yaw +1.00..+1.00"), "{line}");
+        assert!(line.contains("raw yaw +1.00..+1.00"), "{line}");
+        // Uncrashed's own reading of the buttons (`IsDown`: 1 down, 0 up)
+        assert!(
+            line.ends_with("arm down -, turtle down +1.00..+1.00, reset down -, respawn down -"),
+            "{line}"
+        );
         assert_eq!(r.add(&v, 1100), None, "a new second starts");
     }
 
