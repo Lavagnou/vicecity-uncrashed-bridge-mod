@@ -394,6 +394,23 @@ impl Ue {
         None
     }
 
+    /// Names of the functions and properties `owner` declares itself (diagnostics).
+    pub fn member_names(&self, owner: UObjectPtr) -> (Vec<String>, Vec<String>) {
+        let mut functions = Vec::new();
+        let mut child = mem::ptr(owner.0 + self.l.struct_children);
+        while let Some(f) = child.filter(|_| functions.len() < 256) {
+            functions.extend(self.name_of(UObjectPtr(f)));
+            child = mem::ptr(f + self.l.field_next);
+        }
+        let mut properties = Vec::new();
+        let mut field = mem::ptr(owner.0 + self.l.struct_child_props);
+        while let Some(f) = field.filter(|_| properties.len() < 256) {
+            properties.extend(self.name_entry(f + self.l.ffield_name));
+            field = mem::ptr(f + self.l.ffield_next);
+        }
+        (functions, properties)
+    }
+
     /// Offset of property `name` of `owner` (class, struct or function), parents included.
     pub fn property_offset(&self, owner: UObjectPtr, name: &str) -> Option<usize> {
         self.property(owner, name)

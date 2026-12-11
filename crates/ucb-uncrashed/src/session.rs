@@ -12,6 +12,62 @@ const LOAD_TIMEOUT_MS: u64 = 120_000;
 /// Longer frame: Uncrashed's simulation is no longer complete (notes § 3).
 const SLOW_FRAME_S: f32 = 0.032;
 
+/// Lowest and highest of each value read back over a second (diagnostics).
+#[derive(Debug, Default)]
+pub struct InputRanges {
+    low: Vec<f32>,
+    high: Vec<f32>,
+    since_ms: Option<u64>,
+}
+
+/// Names of the values of `Drone::input_probe`, in order.
+const PROBED: [&str; 12] = [
+    "throttle",
+    "roll",
+    "pitch",
+    "yaw",
+    "arm",
+    "turtle",
+    "reset",
+    "respawn",
+    "raw throttle",
+    "raw roll",
+    "raw pitch",
+    "raw yaw",
+];
+
+impl InputRanges {
+    /// One reading; returns the line to log once a second has passed.
+    pub fn add(&mut self, v: &[f32; 12], now_ms: u64) -> Option<String> {
+        let since = *self.since_ms.get_or_insert(now_ms);
+        if self.low.is_empty() {
+            self.low = vec![f32::INFINITY; 12];
+            self.high = vec![f32::NEG_INFINITY; 12];
+        }
+        for (i, x) in v.iter().enumerate().filter(|(_, x)| !x.is_nan()) {
+            self.low[i] = self.low[i].min(*x);
+            self.high[i] = self.high[i].max(*x);
+        }
+        if now_ms < since + 1000 {
+            return None;
+        }
+        let line = PROBED
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                if self.low[i] <= self.high[i] {
+                    format!("{n} {:+.2}..{:+.2}", self.low[i], self.high[i])
+                } else {
+                    format!("{n} -")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        *self = InputRanges::default();
+        Some(line)
+    }
+}
+
 /// Whether the axes the mod writes stay as written until the next tick.
 #[derive(Debug, Default)]
 pub struct InjectWatch {
@@ -158,6 +214,10 @@ pub struct Session {
     /// The mod's axes as last written, and what Uncrashed did with them since (logged once a
     /// second): ticks, ticks where an axis no longer held what was written, the last such axis.
     inject_watch: InjectWatch,
+    /// What reaches the flight model, logged once a second of flight, whoever reads the devices.
+    input_ranges: InputRanges,
+    /// The input classes' members were logged (once a session).
+    inputs_described: bool,
     /// Uncrashed's own device reading, taken over while axes are injected: its controller and
     /// its calibration, to give back; and the next check that it did not bind a device again.
     inputs_taken: Option<(Option<UObjectPtr>, crate::drone::Calibration)>,
@@ -209,6 +269,8 @@ impl Session {
             moves: Box::default(),
             injected: None,
             inject_watch: InjectWatch::default(),
+            input_ranges: InputRanges::default(),
+            inputs_described: false,
             inputs_taken: None,
             inputs_check_ms: 0,
             track: None,
@@ -598,7 +660,18 @@ impl Session {
                 self.inputs_taken = None;
             }
             if self.inputs_taken.is_none() {
+                if !self.inputs_described {
+                    self.inputs_described = true;
+                    for line in drone.describe_input_classes(&self.ue) {
+                        crate::log!("inputs: {line}");
+                    }
+                }
+                crate::log!(
+                    "inputs: Uncrashed's bindings before: {}",
+                    drone.bindings(&self.ue)
+                );
                 let saved = drone.take_inputs(&self.ue);
+                crate::log!("inputs: calibration set aside: {saved:?}");
                 crate::log!(
                     "inputs: the mod's controls fly (Uncrashed's device reading set aside)"
                 );
@@ -618,6 +691,16 @@ impl Session {
                 crate::log!("inputs: {line}");
             }
             drone.set_raw_axes(&self.ue, axes);
+        }
+        if !self.paused() {
+            let who = if self.injected.is_some() {
+                "mod"
+            } else {
+                "Uncrashed"
+            };
+            if let Some(line) = self.input_ranges.add(&drone.input_probe(&self.ue), now_ms) {
+                crate::log!("inputs seen ({who}): {line}");
+            }
         }
         if let Some(w) = world {
             // never a blocking read: GTA's process may die in the middle of a write
@@ -843,7 +926,10 @@ impl Session {
             && drone.controller() == controller
         {
             drone.give_back_inputs(&self.ue, &saved);
-            crate::log!("inputs: Uncrashed reads the devices again");
+            crate::log!(
+                "inputs: Uncrashed reads the devices again: {}",
+                drone.bindings(&self.ue)
+            );
         }
     }
 
@@ -977,6 +1063,23 @@ mod tests {
             Escalate::Terminate
         );
         assert_eq!(escalation(0), Escalate::Wait);
+    }
+
+    #[test]
+    fn input_ranges_once_a_second() {
+        let mut r = InputRanges::default();
+        let mut v = [f32::NAN; 12];
+        v[3] = 0.5;
+        assert_eq!(r.add(&v, 0), None);
+        v[3] = -0.25;
+        v[11] = 1.0;
+        let line = r.add(&v, 1000).unwrap();
+        assert!(
+            line.starts_with("throttle -, roll -, pitch -, yaw -0.25..+0.50, arm -"),
+            "{line}"
+        );
+        assert!(line.ends_with("raw yaw +1.00..+1.00"), "{line}");
+        assert_eq!(r.add(&v, 1100), None, "a new second starts");
     }
 
     #[test]

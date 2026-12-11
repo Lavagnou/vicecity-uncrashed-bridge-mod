@@ -373,7 +373,8 @@ mod imp {
     }
 
     unsafe extern "system" fn create_directory_w(name: Wide, sa: *const c_void) -> i32 {
-        if let Some(p) = protected(name) {
+        // one already there: nothing changes ("already exists", as without the guard)
+        if let Some(p) = protected(name).filter(|_| !exists(name)) {
             refuse("creating", &p);
             return 0;
         }
@@ -664,6 +665,11 @@ mod tests {
         std::fs::write(&outside, b"x").unwrap();
         assert!(std::fs::rename(&outside, root.join("new.json")).is_err());
         assert!(std::fs::create_dir(root.join("sub")).is_err());
+        assert_eq!(
+            std::fs::create_dir(&root).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists,
+            "an existing folder answers as without the guard"
+        );
         assert_eq!(std::fs::read(&file).unwrap(), b"bindings");
         assert!(!root.join("new.json").exists());
         assert!(refused() >= before + 4);

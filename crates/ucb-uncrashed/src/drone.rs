@@ -207,6 +207,67 @@ impl Drone {
         })
     }
 
+    /// What reaches the flight model, read back (diagnostics): the four virtual axes, the four
+    /// driven buttons as axes, the drone's `RawInputs` (throttle, roll, pitch, yaw); NaN unread.
+    pub fn input_probe(&self, ue: &Ue) -> [f32; 12] {
+        let mut v = [f32::NAN; 12];
+        for (i, a) in self.axes.iter().enumerate() {
+            if let Some(x) = a.and_then(|a| {
+                method(ue, a, "GetValue", |_| {}).and_then(|c| c.get::<f32>("ReturnValue"))
+            }) {
+                v[i] = x;
+            }
+        }
+        for (i, b) in self.buttons.iter().enumerate() {
+            if let Some(x) = b.and_then(|b| {
+                method(ue, b, "GetValueAsAxis", |_| {}).and_then(|c| c.get::<f32>("ReturnValue"))
+            }) {
+                v[4 + i] = x;
+            }
+        }
+        if let Some(raw) = ue
+            .property_offset(self.class, "RawInputs")
+            .and_then(|o| mem::read::<[f32; 4]>(self.pawn.0 + o))
+        {
+            v[8..].copy_from_slice(&raw);
+        }
+        v
+    }
+
+    /// The devices' axis and button numbers Uncrashed reads into the driven axes and buttons
+    /// (-1: none), for the log.
+    pub fn bindings(&self, ue: &Ue) -> String {
+        let id = |o: &Option<UObjectPtr>, f: &str| {
+            o.and_then(|o| method(ue, o, f, |_| {}).and_then(|c| c.get::<i32>("ReturnValue")))
+                .map_or("?".to_owned(), |i| i.to_string())
+        };
+        let axes: Vec<String> = self.axes.iter().map(|a| id(a, "GetAxisID")).collect();
+        let buttons: Vec<String> = self
+            .buttons
+            .iter()
+            .map(|b| format!("{}/{}", id(b, "GetButtonID"), id(b, "GetAxisID")))
+            .collect();
+        format!("axes {axes:?}, buttons (button/axis) {buttons:?}")
+    }
+
+    /// Members of the virtual axis and button classes (diagnostics, once).
+    pub fn describe_input_classes(&self, ue: &Ue) -> Vec<String> {
+        let mut out = Vec::new();
+        for o in [self.axes[0], self.buttons[0]].into_iter().flatten() {
+            let mut k = ue.class_of(o);
+            for _ in 0..3 {
+                let Some(class) = k else { break };
+                let (f, p) = ue.member_names(class);
+                out.push(format!(
+                    "{}: functions {f:?}; properties {p:?}",
+                    ue.name_of(class).unwrap_or_default()
+                ));
+                k = ue.super_of(class);
+            }
+        }
+        out
+    }
+
     /// The controller owning the drone's inputs.
     #[must_use]
     pub fn controller(&self) -> Option<UObjectPtr> {
