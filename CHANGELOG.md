@@ -14,6 +14,10 @@
 - **Back to Uncrashed's controls in flight**: after flying with the mod's controls, choosing
   Uncrashed's controls again in the menu left the sticks dead. Uncrashed's bindings are now put
   back exactly as they were.
+- **Arming after a first flight with the mod's controls**: when Uncrashed saw the radio only
+  after the mod's controls took over, the end of the flight left Uncrashed's arm switch unbound,
+  and the next flight armed by itself, could not be disarmed and shook. The bindings Uncrashed
+  makes during the flight are now the ones put back, and an unbound one is never put back.
 - **The mod's controls are read at the device's pace** (every 2 ms in flight), not once per GTA
   frame.
 - **LarpCity** (1.3.0) supported, besides the CNF build of larp: it loads the mod by itself, no

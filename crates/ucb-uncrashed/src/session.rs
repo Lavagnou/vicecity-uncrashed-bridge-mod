@@ -785,8 +785,18 @@ impl Session {
             } else if now_ms >= self.inputs_check_ms {
                 self.inputs_check_ms = now_ms + 1000;
                 if drone.device_bound(&self.ue) {
-                    drone.take_inputs(&self.ue);
-                    crate::log!("inputs: Uncrashed bound a device again, set aside");
+                    let again = drone.take_inputs(&self.ue);
+                    if let Some((_, saved)) = &mut self.inputs_taken {
+                        // the device's bindings are the ones to give back at the end
+                        saved.bindings.update(&again.bindings);
+                    }
+                    crate::log!(
+                        "inputs: Uncrashed bound a device again, set aside; to give back: {}",
+                        self.inputs_taken
+                            .as_ref()
+                            .map(|(_, s)| format!("{:?}", s.bindings))
+                            .unwrap_or_default()
+                    );
                 }
             }
         }

@@ -73,6 +73,12 @@ impl ButtonBinding {
             ("InitializeFromButton", "InButtonID", self.button)
         }
     }
+
+    /// Read from a device button or axis.
+    #[must_use]
+    pub fn bound(&self) -> bool {
+        self.button >= 0 || self.axis >= 0
+    }
 }
 
 /// Uncrashed's own bindings of the driven axes (device axis, inverted) and buttons, read before
@@ -81,6 +87,32 @@ impl ButtonBinding {
 pub struct Bindings {
     pub axes: [Option<(i32, bool)>; 4],
     pub buttons: [Option<ButtonBinding>; 4],
+}
+
+impl Bindings {
+    /// Takes in the bindings to a device Uncrashed made since: a radio plugged in or seen after
+    /// the mod's controls took over is the one to give back. Unbound ones never replace bound.
+    pub fn update(&mut self, newer: &Bindings) {
+        for (a, n) in self.axes.iter_mut().zip(&newer.axes) {
+            if let Some(n) = n.filter(|(id, _)| *id >= 0) {
+                *a = Some(n);
+            }
+        }
+        for (b, n) in self.buttons.iter_mut().zip(&newer.buttons) {
+            if let Some(n) = n.as_ref().filter(|n| n.bound()) {
+                *b = Some(*n);
+            }
+        }
+    }
+
+    /// The bindings to a device only: the ones worth putting back.
+    #[must_use]
+    pub fn bound(&self) -> Bindings {
+        Bindings {
+            axes: self.axes.map(|a| a.filter(|(id, _)| *id >= 0)),
+            buttons: self.buttons.map(|b| b.filter(ButtonBinding::bound)),
+        }
+    }
 }
 
 /// What the mod sets aside while its own controls fly, to give it back afterwards.
@@ -374,7 +406,9 @@ impl Drone {
             method(ue, i, "BindAxes", |_| {});
             method(ue, i, "BindButtons", |_| {});
         }
-        self.restore_bindings(ue, &saved.bindings);
+        // only bindings to a device: putting back "unbound" unbinds the arm switch, and the
+        // next flight armed by itself and shook
+        self.restore_bindings(ue, &saved.bindings.bound());
         if let Some(i) = self.inputs {
             method(ue, i, "RebuildHelpers", |_| {});
         }
@@ -515,6 +549,78 @@ mod tests {
         assert_eq!(
             b(-1, -1).initializer(),
             ("InitializeFromButton", "InButtonID", -1)
+        );
+    }
+
+    fn binding(button: i32, axis: i32) -> ButtonBinding {
+        ButtonBinding {
+            button,
+            axis,
+            range: (0.5, 1.0),
+            inverted: false,
+        }
+    }
+
+    /// No device bound when the mod's controls took over, the radio bound by Uncrashed during
+    /// the flight: the radio's bindings are the ones to give back (giving back the empty ones
+    /// unbound the arm switch, and the next flight armed by itself and shook).
+    #[test]
+    fn bindings_seen_later_replace_unbound_ones() {
+        let unbound = Bindings {
+            axes: [Some((-1, false)); 4],
+            buttons: [Some(binding(-1, -1)); 4],
+        };
+        let radio = Bindings {
+            axes: [
+                Some((0, false)),
+                Some((1, true)),
+                Some((2, false)),
+                Some((3, false)),
+            ],
+            buttons: [
+                Some(binding(4, -1)),
+                Some(binding(-1, 6)),
+                Some(binding(-1, -1)),
+                None,
+            ],
+        };
+        let mut saved = unbound.clone();
+        saved.update(&radio);
+        assert_eq!(saved.axes, radio.axes);
+        assert_eq!(
+            saved.buttons,
+            [
+                Some(binding(4, -1)),
+                Some(binding(-1, 6)),
+                Some(binding(-1, -1)),
+                Some(binding(-1, -1))
+            ]
+        );
+        // bound ones are kept when the newer reading has nothing there
+        let mut kept = radio.clone();
+        kept.update(&unbound);
+        assert_eq!(kept, radio);
+    }
+
+    /// Only bindings to a device are put back: an unbound one is left as Uncrashed's own
+    /// BindAxes / BindButtons set it.
+    #[test]
+    fn unbound_bindings_are_not_put_back() {
+        let b = Bindings {
+            axes: [Some((-1, false)), Some((1, true)), None, Some((-1, true))],
+            buttons: [
+                Some(binding(-1, -1)),
+                Some(binding(2, -1)),
+                Some(binding(-1, 7)),
+                None,
+            ],
+        };
+        assert_eq!(
+            b.bound(),
+            Bindings {
+                axes: [None, Some((1, true)), None, None],
+                buttons: [None, Some(binding(2, -1)), Some(binding(-1, 7)), None],
+            }
         );
     }
 

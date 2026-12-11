@@ -356,6 +356,8 @@ fn run(a: &args::Args) -> Result<(), String> {
                 {
                     println!("replay finished ({} rows)", rows.len());
                     replay_done = true;
+                    // the controls go back to Uncrashed, as at the end of a flight in GTA
+                    send(shared, Command::ReleaseAxes);
                 }
             }
             // pause test, 5 s after the start: pause; 0.5 s later (command taken), the step
