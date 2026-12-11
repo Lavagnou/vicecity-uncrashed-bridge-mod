@@ -230,7 +230,8 @@ impl Drone {
 
     /// The mod's controls fly: Uncrashed's own device bindings of the four axes and of the arm,
     /// turtle, reset and respawn-point buttons are cleared and its calibration made neutral, in memory for this
-    /// session only (never saved). Returns the calibration to give back.
+    /// session only: never saved, the bridge refuses Uncrashed any write to the player's files
+    /// (`save_guard`; Uncrashed saves a device's bindings as they stand when it sees it again). Returns the calibration to give back.
     pub fn take_inputs(&self, ue: &Ue) -> Calibration {
         for a in self.axes.iter().flatten() {
             method(ue, *a, "Initialize", |c| {

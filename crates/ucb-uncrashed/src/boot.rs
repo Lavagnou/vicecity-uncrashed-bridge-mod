@@ -275,9 +275,24 @@ fn on_tick(delta: f32) {
     }
 }
 
+/// The player's Uncrashed files (saves, bindings, config) are never written by this
+/// Uncrashed, whatever the mod changes in its memory (`save_guard`).
+fn protect_player_files(when: &str) {
+    crate::save_guard::set_roots(&crate::save_guard::player_roots());
+    match crate::save_guard::install() {
+        Ok((slots, modules)) => {
+            log!(
+                "player's files protected ({when}): {slots} file calls redirected in {modules} modules"
+            );
+        }
+        Err(e) => log!("player's files: protection failed ({when}): {e}"),
+    }
+}
+
 fn boot() {
     open_log();
     log!("bridge {} loaded", env!("CARGO_PKG_VERSION"));
+    protect_player_files("at load");
     let Some(shared) = open_shared() else { return };
     let _ = SHARED.set(shared);
     // the guard runs from now on: failed startup, incompatible bridge or stopped tick included
@@ -358,6 +373,8 @@ fn boot() {
     }
     shared.header.set_message("");
     shared.header.set_status(BridgeStatus::ReflectionReady);
+    // modules loaded since the start
+    protect_player_files("menu reached");
     log!("ready");
 }
 

@@ -2,6 +2,12 @@
 
 ## 0.2.0 — unreleased
 
+- **Uncrashed's own files are never written**: flying with the mod's controls, Uncrashed could
+  save a device's bindings as the mod had set them aside in its memory, and the player found them
+  gone in Uncrashed. The Uncrashed the mod launches can no longer write, move or delete anything
+  in the player's Uncrashed saves and config; it still reads them.
+- **The mod's controls are read at the device's pace** (every 2 ms in flight), not once per GTA
+  frame: the drone shook, then spun as soon as it yawed.
 - **LarpCity** (1.3.0) supported, besides the CNF build of larp: it loads the mod by itself, no
   loader needed (see the README's installation).
 - **Gamepads and radios** are listed and read under LarpCity too: the mod reads them itself
