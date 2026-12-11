@@ -427,3 +427,22 @@ every run.
 - **Official drone requested by the bench**: "official drone applied" appears in the log, yet
   5 s later the flown drone has the current build's values (display name of the preset, physics
   of the current build). To check in GTA, where the preset is applied at takeoff.
+
+## 16. Map edge and range (measured 2026-12-12)
+
+Measured with the range probe (`range_probe.rs`, `docs/dev-probes.md`): the drone placed 100 m
+up at growing distances along X in the hangar, the values read through reflection.
+
+- The level's `AMapSettings` actor (the pawn's `MapSettingsRef`) holds a map box (`Box`,
+  `BoxSize2D` 525 × 675 m in the hangar) and `MaxDistance` (18 000 cm in the hangar).
+- `GetOutOfMapRatio(WorldPos)` is the distance to the box (`Get distance to Map Box`, negative
+  inside) over `MaxDistance`, 0 inside. The pawn's `Base_SignalLoss` and `Final Video Signal
+  Loss` follow it (500 m out: 2 268 cm from the box, ratio 0.126, signal loss 0.126), plus a
+  flicker of a few hundredths.
+- Ratio 1 or more: the drone is sent back to the level's start within 0.5 s (800 m out:
+  32 268 cm from the box).
+- With `MaxDistance` set to 1e9 cm in memory, the drone stays at 30 km (ratio 0.003, signal
+  loss 0.001). The bridge does so for every flight (`map_limit.rs`), checked every second.
+- `SetOverrideSignalStart`, `OverrideSignalStart` (0 in the hangar) and the controller's
+  `VideoSignalLoss` (0) were not needed.
+

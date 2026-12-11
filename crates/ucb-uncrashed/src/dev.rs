@@ -26,6 +26,7 @@ mod with_tools {
         lens_test: crate::lens_test::LensTest,
         #[cfg(windows)]
         signal_test: crate::signal_test::SignalTest,
+        range_probe: crate::range_probe::RangeProbe,
     }
 
     impl Default for DevTools {
@@ -43,6 +44,7 @@ mod with_tools {
                 lens_test: crate::lens_test::LensTest::from_trigger_file(),
                 #[cfg(windows)]
                 signal_test: crate::signal_test::SignalTest::from_trigger_file(),
+                range_probe: crate::range_probe::RangeProbe::from_trigger_file(),
             }
         }
 
@@ -60,6 +62,7 @@ mod with_tools {
             self.explore.collisions_tick(ue, now_ms, world, pawn);
             #[cfg(windows)]
             self.signal_test.tick(ue, now_ms, pawn, steady);
+            self.range_probe.tick(ue, now_ms, pawn, steady);
             self.lens_test.tick(ue, now_ms, pawn)
         }
     }

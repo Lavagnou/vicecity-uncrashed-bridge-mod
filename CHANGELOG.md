@@ -7,6 +7,10 @@
   bands of colour), measured on Uncrashed's own analog video. Taken from Uncrashed at the first
   flight, like the other settings; Uncrashed's OSD follows the choice.
 
+- **No range limit**: a few hundred metres from the takeoff point, Uncrashed's map edge faded the
+  OSD's signal, cut it, then sent the drone back to the start. The edge is lifted in memory for
+  every flight: the drone flies across GTA's whole map with a full signal.
+
 - **Signal screen while FPV mode starts**: from the moment FPV mode is asked for until the drone
   answers the sticks, the screen shows an analog receiver's static, "searching for video
   signal" and what the start waits for (Uncrashed starting, the drone placed, the drone loaded

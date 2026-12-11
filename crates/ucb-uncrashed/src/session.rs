@@ -326,6 +326,8 @@ pub struct Session {
     /// its calibration, to give back; and the next check that it did not bind a device again.
     inputs_taken: Option<(Option<UObjectPtr>, crate::drone::SetAside)>,
     inputs_check_ms: u64,
+    /// The next check that the map edge is lifted (Uncrashed may build its level again).
+    map_check_ms: u64,
     /// Sequence replayed by the bridge: simulated times and axes.
     track: Option<(Vec<f64>, Vec<[f32; 8]>)>,
     step: u64,
@@ -380,6 +382,7 @@ impl Session {
             inputs_described: false,
             inputs_taken: None,
             inputs_check_ms: 0,
+            map_check_ms: 0,
             track: None,
             step: 0,
             sim_time_s: 0.0,
@@ -457,6 +460,15 @@ impl Session {
             self.apply_flight_settings();
         }
         let pawn = self.drone.as_ref().map(|d| d.pawn);
+        if let Some(p) = pawn.filter(|_| now_ms >= self.map_check_ms) {
+            self.map_check_ms = now_ms + 1000;
+            if let Some(was) = crate::map_limit::lift(&self.ue, p) {
+                crate::log!(
+                    "map edge lifted: MaxDistance {was} cm, now {} cm (no signal loss far away)",
+                    crate::map_limit::NO_LIMIT_CM
+                );
+            }
+        }
         let world = if crate::dev::BUILT {
             self.world()
         } else {

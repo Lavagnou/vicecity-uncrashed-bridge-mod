@@ -21,10 +21,13 @@ pub mod lens;
 #[cfg(feature = "dev-probes")]
 pub mod lens_test;
 pub mod log;
+pub mod map_limit;
 pub mod osd;
 #[cfg(windows)]
 pub mod osd_image;
 pub mod presets;
+#[cfg(feature = "dev-probes")]
+pub mod range_probe;
 pub mod rates;
 pub mod required;
 pub mod respawn;
