@@ -46,7 +46,7 @@ mod with_tools {
             }
         }
 
-        /// One game tick; `pawn` is the drone's when flying. A message for the shared header
+        /// One game tick; `pawn` is the drone's when flying, `steady` when Uncrashed is not paused. A message for the shared header
         /// (the lens measurement's phase), if any.
         pub fn tick(
             &mut self,
@@ -54,11 +54,12 @@ mod with_tools {
             now_ms: u64,
             world: Option<UObjectPtr>,
             pawn: Option<UObjectPtr>,
+            steady: bool,
         ) -> Option<String> {
             self.explore.tick(ue, now_ms, pawn.is_some());
             self.explore.collisions_tick(ue, now_ms, world, pawn);
             #[cfg(windows)]
-            self.signal_test.tick(ue, now_ms, pawn);
+            self.signal_test.tick(ue, now_ms, pawn, steady);
             self.lens_test.tick(ue, now_ms, pawn)
         }
     }
@@ -92,6 +93,7 @@ mod without_tools {
             _: u64,
             _: Option<UObjectPtr>,
             _: Option<UObjectPtr>,
+            _: bool,
         ) -> Option<String> {
             None
         }

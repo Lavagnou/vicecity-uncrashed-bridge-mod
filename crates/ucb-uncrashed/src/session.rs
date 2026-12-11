@@ -459,7 +459,7 @@ impl Session {
         } else {
             None
         };
-        if let Some(m) = self.dev.tick(&self.ue, now_ms, world, pawn) {
+        if let Some(m) = self.dev.tick(&self.ue, now_ms, world, pawn, !self.paused()) {
             self.shared.header.set_message(&m);
         }
         self.fly(now_ms, delta_s);

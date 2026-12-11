@@ -44,7 +44,7 @@ Built by the same `-Dev`. Each tool waits for its file next to the bridge
 | Collision probe (`explore_collisions.rs`) | line `collisions` | In flight: the cost of building collisions of 2 000 to 100 000 triangles, and how they hold. |
 | OSD capture probe (`capture_probe.rs`) | line `capture` | Whether Uncrashed's own OSD can be taken as an image: two half-size BMPs and statistics. |
 | Lens measurement (`lens_test.rs`) | `ucb-lens-test.txt` | Uncrashed's lens shown in phases for `ucb-bench --capture` (see `docs/testing/lens.md`). |
-| Video signal captures (`signal_test.rs`) | `ucb-signal-test.txt` | In flight, drone on the ground: Uncrashed draws its world again for about 20 s and shows the camera's view without any effect, with the player's video system (analog or digital), the same without the lens, then with the other system. Six consecutive full-size frames of each (`ucb-capture-signal-<phase>-<n>.bmp`) and the camera's effects with their values (`ucb-signal-test-values.txt`), for fitting the mod's own analog and digital effects. Everything restored at the end. |
+| Video signal captures (`signal_test.rs`) | `ucb-signal-test.txt` | In flight, after 12 s with the same drone and Uncrashed not paused (drone placed and settled, on the ground): Uncrashed draws its world again for about 24 s and shows the camera's view without any effect, with the player's video system (analog or digital), the same without the lens, with the other system, the same without the lens, then without any effect again. Six consecutive full-size frames of each (`ucb-capture-signal-<phase>-<n>.bmp`) and the camera's effects with their values (`ucb-signal-test-values.txt`), for fitting the mod's own analog and digital effects. Everything restored at the end. |
 
 ## Ghidra
 

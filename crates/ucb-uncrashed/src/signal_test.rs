@@ -15,8 +15,9 @@ use std::path::PathBuf;
 use crate::ue::call::Call;
 use crate::ue::{UObjectPtr, Ue, mem};
 
-/// After the drone appears: time for the level to settle, then one phase every `PHASE_MS`.
-const START_MS: u64 = 6000;
+/// Unpaused time with the same drone before the phases (placed, loaded, settled), then one
+/// phase every `PHASE_MS`.
+const START_MS: u64 = 12_000;
 const PHASE_MS: u64 = 4000;
 /// Into a phase: time for the effect to settle before the captures.
 const SETTLE_MS: u64 = 1500;
@@ -39,6 +40,8 @@ pub enum Phase {
     Other,
     /// The same without the lens.
     OtherNoLens,
+    /// Every effect off again: the reference at the end.
+    CleanEnd,
     /// Everything restored.
     Done,
 }
@@ -53,6 +56,7 @@ impl Phase {
             Phase::AsSetNoLens => "as-set-no-lens",
             Phase::Other => "other",
             Phase::OtherNoLens => "other-no-lens",
+            Phase::CleanEnd => "clean-end",
             Phase::Done => "done",
         }
     }
@@ -68,6 +72,7 @@ pub fn phase_at(since_ms: u64) -> Option<(Phase, u64)> {
         2 => Phase::AsSetNoLens,
         3 => Phase::Other,
         4 => Phase::OtherNoLens,
+        5 => Phase::CleanEnd,
         _ => Phase::Done,
     };
     Some((phase, t % PHASE_MS))
@@ -77,6 +82,51 @@ pub fn phase_at(since_ms: u64) -> Option<(Phase, u64)> {
 #[must_use]
 pub fn capture_now(phase: Phase, in_phase_ms: u64, taken: u32) -> bool {
     phase != Phase::Done && in_phase_ms >= SETTLE_MS && taken < FRAMES
+}
+
+/// Waiting for a steady flight: the same drone, Uncrashed not paused.
+#[derive(Debug, Default)]
+pub struct Steady {
+    pawn: Option<UObjectPtr>,
+    since: Option<u64>,
+    started: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Wait {
+    /// No drone, or paused.
+    NotYet,
+    /// Steady for this long (ms).
+    Since(u64),
+    /// Uncrashed replaced the drone while the phases ran.
+    DroneChanged,
+}
+
+impl Steady {
+    /// Before the phases, a pause or another drone starts the clock again; once they run, a
+    /// pause only holds them and another drone stops them.
+    pub fn since(&mut self, pawn: Option<UObjectPtr>, steady: bool, now_ms: u64) -> Wait {
+        let Some(p) = pawn else { return Wait::NotYet };
+        if self.pawn != Some(p) {
+            if self.started {
+                return Wait::DroneChanged;
+            }
+            self.pawn = Some(p);
+            self.since = None;
+        }
+        if !steady {
+            if !self.started {
+                self.since = None;
+            }
+            return Wait::NotYet;
+        }
+        Wait::Since(now_ms - *self.since.get_or_insert(now_ms))
+    }
+
+    /// The phases started.
+    pub fn started(&mut self) {
+        self.started = true;
+    }
 }
 
 /// What the engine calls need, found once.
@@ -91,7 +141,7 @@ struct Found {
 
 pub struct SignalTest {
     dir: Option<PathBuf>,
-    flying_since: Option<u64>,
+    steady: Steady,
     current: Option<Phase>,
     taken: u32,
     found: Option<Found>,
@@ -109,7 +159,7 @@ impl SignalTest {
         }
         SignalTest {
             dir,
-            flying_since: None,
+            steady: Steady::default(),
             current: None,
             taken: 0,
             found: None,
@@ -117,19 +167,26 @@ impl SignalTest {
         }
     }
 
-    /// One tick of the flight (`pawn`: the drone).
-    pub fn tick(&mut self, ue: &Ue, now_ms: u64, pawn: Option<UObjectPtr>) {
-        let (Some(dir), Some(pawn)) = (self.dir.clone(), pawn) else {
-            return;
-        };
+    /// One tick (`pawn`: the drone; `steady`: Uncrashed not paused).
+    pub fn tick(&mut self, ue: &Ue, now_ms: u64, pawn: Option<UObjectPtr>, steady: bool) {
+        let Some(dir) = self.dir.clone() else { return };
         if self.current == Some(Phase::Done) {
             return;
         }
-        let since = *self.flying_since.get_or_insert(now_ms);
-        let Some((phase, in_phase)) = phase_at(now_ms - since) else {
+        let since = match self.steady.since(pawn, steady, now_ms) {
+            Wait::NotYet => return,
+            Wait::Since(t) => t,
+            Wait::DroneChanged => {
+                crate::log!("signal test: stopped, Uncrashed replaced the drone");
+                self.current = Some(Phase::Done);
+                return;
+            }
+        };
+        let (Some(pawn), Some((phase, in_phase))) = (pawn, phase_at(since)) else {
             return;
         };
         if self.found.is_none() {
+            self.steady.started();
             match find(ue, pawn) {
                 Ok(f) => {
                     if let Err(e) = crate::capture_probe::install() {
@@ -247,28 +304,46 @@ fn set_signal_type(ue: &Ue, pawn: UObjectPtr, f: &Found, value: u8) {
     }
 }
 
+/// Sets the camera for `phase`. Uncrashed's own switch of video system adds and removes its
+/// effect: the mod only turns effects off and back to their weights as set, never adds one.
 fn apply(ue: &Ue, pawn: UObjectPtr, f: &Found, phase: Phase) {
-    let lens = |m: UObjectPtr| ue.name_of(m).as_deref() == Some(LENS_MATERIAL);
-    if phase == Phase::Clean {
-        for (m, _) in blendables(ue, f.camera, f.camera_class).unwrap_or_default() {
-            set_weight(ue, f, m, 0.0);
-        }
-        return;
-    }
-    // the effects as the player had them, then the video system switched as Uncrashed's
-    // options do: the switch adds or removes its own effects
-    for &(m, w) in &f.blendables {
-        set_weight(ue, f, m, w);
-    }
-    let signal = match phase {
-        Phase::Other | Phase::OtherNoLens => u8::from(f.signal_type == 0),
-        _ => f.signal_type,
-    };
-    set_signal_type(ue, pawn, f, signal);
-    if matches!(phase, Phase::AsSetNoLens | Phase::OtherNoLens) {
-        for (m, _) in blendables(ue, f.camera, f.camera_class).unwrap_or_default() {
-            if lens(m) {
+    let now = || blendables(ue, f.camera, f.camera_class).unwrap_or_default();
+    let is_lens = |m: UObjectPtr| ue.name_of(m).as_deref() == Some(LENS_MATERIAL);
+    let as_set = |m: UObjectPtr| f.blendables.iter().find(|(o, _)| *o == m).map(|(_, w)| *w);
+    match phase {
+        Phase::Clean | Phase::CleanEnd => {
+            for (m, _) in now() {
                 set_weight(ue, f, m, 0.0);
+            }
+        }
+        Phase::AsSet => {
+            for (m, _) in now() {
+                if let Some(w) = as_set(m) {
+                    set_weight(ue, f, m, w);
+                }
+            }
+        }
+        Phase::Other => {
+            set_signal_type(ue, pawn, f, u8::from(f.signal_type == 0));
+            for (m, _) in now() {
+                if is_lens(m) {
+                    set_weight(ue, f, m, as_set(m).unwrap_or(1.0));
+                }
+            }
+        }
+        Phase::AsSetNoLens | Phase::OtherNoLens => {
+            for (m, _) in now() {
+                if is_lens(m) {
+                    set_weight(ue, f, m, 0.0);
+                }
+            }
+        }
+        Phase::Done => {
+            set_signal_type(ue, pawn, f, f.signal_type);
+            for (m, _) in now() {
+                if let Some(w) = as_set(m) {
+                    set_weight(ue, f, m, w);
+                }
             }
         }
     }
@@ -311,7 +386,7 @@ mod tests {
     #[test]
     fn phases_in_order_then_done() {
         assert_eq!(phase_at(START_MS - 1), None);
-        let seq: Vec<_> = (0..7)
+        let seq: Vec<_> = (0..8)
             .map(|i| phase_at(START_MS + i * PHASE_MS + 10).map(|(p, _)| p))
             .collect();
         assert_eq!(
@@ -322,11 +397,34 @@ mod tests {
                 Some(Phase::AsSetNoLens),
                 Some(Phase::Other),
                 Some(Phase::OtherNoLens),
+                Some(Phase::CleanEnd),
                 Some(Phase::Done),
                 Some(Phase::Done),
             ]
         );
         assert_eq!(phase_at(START_MS + PHASE_MS + 250), Some((Phase::AsSet, 250)));
+    }
+
+    #[test]
+    fn waits_for_a_steady_flight_of_one_drone() {
+        let mut w = Steady::default();
+        let a = UObjectPtr(0x1000);
+        // paused: no clock
+        assert_eq!(w.since(Some(a), false, 0), Wait::NotYet);
+        assert_eq!(w.since(Some(a), true, 100), Wait::Since(0));
+        assert_eq!(w.since(Some(a), true, 5100), Wait::Since(5000));
+        // paused before the phases: the clock starts again
+        assert_eq!(w.since(Some(a), false, 6000), Wait::NotYet);
+        assert_eq!(w.since(Some(a), true, 7000), Wait::Since(0));
+        // another drone (Uncrashed reloaded it) before the phases: again
+        let b = UObjectPtr(0x2000);
+        assert_eq!(w.since(Some(b), true, 8000), Wait::Since(0));
+        w.started();
+        // once the phases run: a pause only holds the captures, another drone stops them
+        assert_eq!(w.since(Some(b), false, 9000), Wait::NotYet);
+        assert_eq!(w.since(Some(b), true, 9500), Wait::Since(1500));
+        assert_eq!(w.since(Some(a), true, 9600), Wait::DroneChanged);
+        assert_eq!(w.since(None, true, 9700), Wait::NotYet);
     }
 
     #[test]
