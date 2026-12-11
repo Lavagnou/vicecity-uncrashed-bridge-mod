@@ -294,12 +294,23 @@ impl City {
             return z;
         }
         let bottom = drone_cm[2] - GROUND_DEPTH_CM;
-        let found = surfaces(drone_cm[2], |z| {
+        let found = ground_under(drone_cm[2], |z| {
             trace_down(ue, world, ignore, [drone_cm[0], drone_cm[1], z], bottom)
         });
         self.ground = Some((now, found));
         found
     }
+}
+
+/// How far above the drone the ground probe starts: a drone resting on a surface (the takeoff
+/// hold snaps it to the ground) has its origin on it, and a trace from there hits where it
+/// starts.
+const PROBE_ABOVE_CM: f32 = 10.0;
+
+/// The first and the lowest surface under a drone at `drone_z` (or within
+/// [`PROBE_ABOVE_CM`] above its origin: the one it rests on).
+fn ground_under(drone_z: f32, hit_below: impl FnMut(f32) -> Option<f32>) -> Option<(f32, f32)> {
+    surfaces(drone_z + PROBE_ABOVE_CM, hit_below)
 }
 
 /// The first and the lowest surface going down from `start_z`; `hit_below(z)` traces down
@@ -436,6 +447,17 @@ mod tests {
         let found = surfaces(1000.0, |from| hits.iter().copied().find(|h| *h < from));
         assert_eq!(found, Some((500.0, 0.0)));
         assert_eq!(surfaces(1000.0, |_| None), None);
+    }
+
+    /// The takeoff hold snaps the drone to the ground: its origin rests on the surface. A trace
+    /// from there hits where it starts, which reads as "inside a solid": the ground was never
+    /// found and the drone was let go after 5 s (seen in GTA: the drone at -10 cm, no floor).
+    #[test]
+    fn ground_found_under_a_drone_resting_on_it() {
+        let ground = -10.27;
+        let hit = |from: f32| (from >= ground).then_some(ground);
+        assert_eq!(ground_under(ground, hit), Some((ground, ground)));
+        assert_eq!(ground_under(ground + 40.0, hit), Some((ground, ground)));
     }
 
     #[test]

@@ -13,11 +13,10 @@
   with its build and the player's rates, the video coming), then the signal locks and the static
   fades out: the drone answers as soon as the picture shows. No more frozen picture, OSD tied to nothing
   and drone jumping back to its takeoff point; the character stays still behind it.
-- **The drone starts disarmed**: while it is held at its takeoff point and while it loads, the
-  arm switch is held off. Armed at the takeoff (the switch left on since the flight before),
-  the ground under the drone was never found: it was held the full 5 s, then could go through
-  the ground. Once the static fades the switch counts again: on, the drone arms at once, throttle
-  down, as in Uncrashed.
+- **The ground under the drone at takeoff**: on every takeoff after the first, the ground was
+  never found under the drone held at its takeoff point (snapped onto it, the ground probe
+  started on the surface and took it for the inside of a solid): it was held the full 5 s, slow
+  to start and sometimes went through the ground. The probe now starts just above the drone.
 - **Only Uncrashed's OSD**: the simplified OSD the mod drew when Uncrashed's image was late or
   stopped (the F11 menu pauses Uncrashed) is gone. Uncrashed's image stays, frozen while it is
   paused.
