@@ -260,6 +260,13 @@ impl Pak {
         })
     }
 
+    /// The paths of the files it holds (names only, nothing read), relative to its mount point.
+    pub fn paths(&self) -> impl Iterator<Item = String> + '_ {
+        self.dirs
+            .iter()
+            .flat_map(|(d, files)| files.keys().map(move |f| format!("{d}{f}")))
+    }
+
     /// The file at `path` (as the engine names it, `Engine/Content/...`), `None` if absent.
     pub fn read(&mut self, path: &str) -> io::Result<Option<Vec<u8>>> {
         let rel = path.trim_start_matches('/');
@@ -355,6 +362,32 @@ pub fn find_in_paks(dir: &Path, path: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// File names of the player's paks matching `UCB_PAK_FIND` (names only, nothing read):
+    /// `UCB_PAKS=<...\Content\Paks> UCB_PAK_FIND=analog cargo test -p ucb-launch pak_names -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs the player's Uncrashed"]
+    fn pak_names() {
+        let dir = std::env::var("UCB_PAKS").expect("UCB_PAKS");
+        let find: Vec<String> = std::env::var("UCB_PAK_FIND")
+            .expect("UCB_PAK_FIND")
+            .split(',')
+            .map(str::to_lowercase)
+            .collect();
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let Ok(pak) = Pak::open(&e.path()) else {
+                continue;
+            };
+            let mut names: Vec<String> = pak
+                .paths()
+                .filter(|p| find.iter().any(|f| p.to_lowercase().contains(f)))
+                .collect();
+            names.sort();
+            for n in names {
+                println!("{n}");
+            }
+        }
+    }
 
     /// zlib of `b"font bytes " * 8` (Python `zlib.compress`).
     const ZLIB: [u8; 22] = [
