@@ -53,6 +53,12 @@ impl<T: Copy> Wanted<T> {
         (self.applied_to != Some(d)).then_some(self.rates?)
     }
 
+    /// The values last asked for, applied or not.
+    #[must_use]
+    pub fn value(&self) -> Option<T> {
+        self.rates
+    }
+
     pub fn applied(&mut self, drone: UObjectPtr) {
         self.applied_to = Some(drone);
     }

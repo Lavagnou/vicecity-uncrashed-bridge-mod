@@ -88,6 +88,8 @@ pub struct Session {
     started_ms: u64,
     paused_by_client: bool,
     paused_by_watchdog: bool,
+    /// The drone sound silenced for a pause (logged when it changes).
+    sound_silenced: bool,
     quitting: bool,
     /// Start of the flight level load in progress.
     loading_since: Option<u64>,
@@ -143,6 +145,7 @@ impl Session {
             started_ms: now_ms,
             paused_by_client: false,
             paused_by_watchdog: false,
+            sound_silenced: false,
             quitting: false,
             loading_since: None,
             left_world: None,
@@ -398,7 +401,7 @@ impl Session {
         let Some(s) = self.flight.due(Some(pawn)) else {
             return;
         };
-        let missing = crate::flight_settings::apply(&self.ue, pawn, &s);
+        let missing = crate::flight_settings::apply(&self.ue, pawn, &s, self.paused());
         if missing.is_empty() {
             crate::log!("flight settings applied: {s:?}");
         } else {
@@ -818,6 +821,16 @@ impl Session {
         if ok.is_none() {
             crate::log!("SetGamePaused({p}) failed");
             return;
+        }
+        // the game pause leaves the drone's motors humming: silent until the flight goes on
+        if let Some(world) = self.world() {
+            let volume = self.flight.value().map(|s| s.volume);
+            if !crate::flight_settings::sync_drone_sound(&self.ue, world, p, volume) {
+                crate::log!("drone sound not {}", if p { "silenced" } else { "restored" });
+            } else if self.sound_silenced != p {
+                crate::log!("drone sound {}", if p { "silenced" } else { "restored" });
+            }
+            self.sound_silenced = p;
         }
         let s = self.shared.header.status();
         if p && s == BridgeStatus::Flying {

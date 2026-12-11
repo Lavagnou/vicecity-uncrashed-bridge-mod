@@ -32,6 +32,18 @@ pub fn effects_override(volume: f32, master: Option<f32>) -> f32 {
     }
 }
 
+/// The effects class override for the drone sound: silent while Uncrashed is paused (Unreal's
+/// game pause leaves the motors humming at their last throttle), else the mod's volume over the
+/// master; `None`: no override, Uncrashed's own volume.
+#[must_use]
+pub fn drone_gain(paused: bool, volume: Option<f32>, master: Option<f32>) -> Option<f32> {
+    if paused {
+        Some(0.0)
+    } else {
+        volume.map(|v| effects_override(v, master))
+    }
+}
+
 /// Uncrashed's own values, read once per controller before the mod changes any.
 #[derive(Debug, Default)]
 pub struct Capture {
@@ -188,8 +200,9 @@ pub fn read_view(ue: &Ue, pawn: UObjectPtr) -> (Option<f32>, Option<f32>) {
     (angle, effects_volume(ue))
 }
 
-/// Applies the mod's flight settings to `pawn`, in memory. Returns what could not be applied.
-pub fn apply(ue: &Ue, pawn: UObjectPtr, s: &FlightSettings) -> Vec<&'static str> {
+/// Applies the mod's flight settings to `pawn`, in memory (the drone silent while `paused`).
+/// Returns what could not be applied.
+pub fn apply(ue: &Ue, pawn: UObjectPtr, s: &FlightSettings, paused: bool) -> Vec<&'static str> {
     let mut missing = Vec::new();
     match controller_of(ue, pawn) {
         Some(c) => {
@@ -217,15 +230,31 @@ pub fn apply(ue: &Ue, pawn: UObjectPtr, s: &FlightSettings) -> Vec<&'static str>
         missing.push("camera angle");
     }
     let master = audio_setting(ue, MASTER_SETTING);
-    let effects = effects_override(s.volume, master);
+    let effects = drone_gain(paused, Some(s.volume), master).unwrap_or(s.volume);
     crate::log!(
-        "drone volume {:.2}: effects {effects:.2} over master {master:?}",
-        s.volume
+        "drone volume {:.2}: effects {effects:.2} over master {master:?}{}",
+        s.volume,
+        if paused { " (paused: silent)" } else { "" }
     );
     if !set_volume(ue, pawn, effects) {
         missing.push("volume");
     }
     missing
+}
+
+/// The drone sound for a pause (`paused`) or a resume: silent, or back to the mod's `volume`
+/// (`None`: Uncrashed's own). `world_context`: any live object of Uncrashed's world.
+pub fn sync_drone_sound(
+    ue: &Ue,
+    world_context: UObjectPtr,
+    paused: bool,
+    volume: Option<f32>,
+) -> bool {
+    match drone_gain(paused, volume, audio_setting(ue, MASTER_SETTING)) {
+        Some(g) => set_volume(ue, world_context, g),
+        // Uncrashed sets its own effects volume through the same mix: its value back
+        None => set_volume(ue, world_context, effects_volume(ue).unwrap_or(1.0)),
+    }
 }
 
 /// The effects (drone sound) volume, through a sound mix override: Uncrashed's own setting
@@ -257,6 +286,18 @@ fn set_volume(ue: &Ue, world_context: UObjectPtr, volume: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paused_drone_is_silent() {
+        // paused, the drone's motors would hum on at their last throttle (Unreal's game pause
+        // leaves Uncrashed's drone sound playing)
+        assert_eq!(drone_gain(true, Some(0.6), Some(0.5)), Some(0.0));
+        assert_eq!(drone_gain(true, None, None), Some(0.0));
+        // flying: the mod's volume, over the master
+        assert_eq!(drone_gain(false, Some(0.6), Some(0.5)), Some(1.2));
+        // flying without a volume from the mod: Uncrashed's own (override taken away)
+        assert_eq!(drone_gain(false, None, Some(0.5)), None);
+    }
 
     #[test]
     fn mod_volume_offsets_the_master() {
