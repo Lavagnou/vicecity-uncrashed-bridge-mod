@@ -316,6 +316,9 @@ pub struct Client<L: Link> {
     perf: crate::perf::Timings,
 }
 
+/// The arm switch in the mod's controls (`DroneState::raw_axes`: -1 off, +1 on).
+const ARM_AXIS: usize = 4;
+
 /// No game frame for this long (ms) in flight: Uncrashed is paused (a shader compile freezes
 /// GTA; the drone freezes with its image). GTA's frames take 33 ms, isolated spikes up to
 /// about 185 ms (perf log, 2026-12-08).
@@ -636,6 +639,19 @@ impl<L: Link> Client<L> {
                     waited_ms = waited.as_millis() as u64,
                     "takeoff: ground under the drone"
                 );
+                if waited >= crate::flight::TAKEOFF_WAIT
+                    && let Some(s) = self.latest
+                {
+                    // why the ground was not found: where the drone is, what is under it
+                    tracing::warn!(
+                        pos_cm = ?s.pos_cm,
+                        floor_cm = s.floor_cm,
+                        ground_cm = s.ground_cm,
+                        armed = s.armed,
+                        speed_cm_s = ?s.vel_cm_s,
+                        "takeoff: no ground found under the drone, let go all the same"
+                    );
+                }
                 self.ground_wait = None;
             } else if !waited.is_zero() {
                 // held where it took off while GTA's city is built under it: once per
@@ -652,7 +668,15 @@ impl<L: Link> Client<L> {
             }
         }
         if self.phase == Phase::Ready {
-            match self.inputs.filter(|_| self.in_flight) {
+            // disarmed while held and while loading: the arm switch counts once it can fly
+            let disarmed = self.holding() || self.loading();
+            let inputs = self.inputs.filter(|_| self.in_flight).map(|mut a| {
+                if disarmed {
+                    a[ARM_AXIS] = -1.0;
+                }
+                a
+            });
+            match inputs {
                 Some(a) if self.inputs_sent != Some(a) && l.push(Command::RawAxes(a)) => {
                     self.inputs_sent = Some(a);
                     self.inputs_held = true;
@@ -1472,6 +1496,51 @@ mod tests {
             .collect()
     }
 
+    /// The drone stays disarmed while it is held and while it loads, whatever the arm switch
+    /// (armed at the takeoff from the flight before, the ground under it was never found and
+    /// it went through it); the switch counts again once it is ready to fly.
+    #[test]
+    fn disarmed_until_ready_to_fly() {
+        use BridgeStatus::*;
+        let link = FakeLink::new(&[Injected, ReflectionReady, WorldReady, DroneReady]);
+        let mut c = Client::new();
+        let mut n = 0;
+        let armed = [1.0, 0.0, 0.0, 0.0, 1.0, -1.0, -1.0, -1.0];
+        c.handle(Request::Inputs(Some(armed)));
+        c.handle(Request::TakeOff);
+        link.0.borrow_mut().state.floor_cm = f32::NAN;
+        let mut now = 0;
+        for step in 1..20 {
+            link.0.borrow_mut().state.step = step;
+            now = turns(&mut c, &link, now, 1, &mut n);
+        }
+        assert!(c.holding());
+        let arm_sent = |link: &FakeLink| match raw_axes(link).last() {
+            Some(Command::RawAxes(a)) => Some(a[4]),
+            _ => None,
+        };
+        assert_eq!(arm_sent(&link), Some(-1.0), "held: disarmed");
+        {
+            let mut v = link.0.borrow_mut();
+            v.state.step = 100;
+            v.state.floor_cm = -15.0;
+            v.state.setting_up = 1;
+        }
+        for step in 100..110 {
+            link.0.borrow_mut().state.step = step;
+            now = turns(&mut c, &link, now, 1, &mut n);
+        }
+        assert!(!c.holding() && c.loading());
+        assert_eq!(arm_sent(&link), Some(-1.0), "loading: disarmed");
+        {
+            let mut v = link.0.borrow_mut();
+            v.state.step = 111;
+            v.state.setting_up = 0;
+        }
+        turns(&mut c, &link, now, 2, &mut n);
+        assert_eq!(arm_sent(&link), Some(1.0), "ready: the switch counts");
+    }
+
     /// The mod's controls: the latest inputs sent while flying, once each; given back on landing.
     #[test]
     fn the_mods_controls_reach_the_bridge() {
@@ -1481,6 +1550,10 @@ mod tests {
         let mut n = 0;
         c.handle(Request::TakeOff);
         turns(&mut c, &link, 0, 5, &mut n);
+        // Uncrashed steps on: the drone let go and ready to fly
+        link.0.borrow_mut().state.step = 100;
+        turns(&mut c, &link, 500, 2, &mut n);
+        assert!(!c.holding() && !c.loading());
         let a = [0.5, 0.0, 0.0, 0.0, 1.0, -1.0, -1.0, 0.0];
         c.handle(Request::Inputs(Some(a)));
         turns(&mut c, &link, 1000, 3, &mut n);

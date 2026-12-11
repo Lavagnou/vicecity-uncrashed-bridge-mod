@@ -286,6 +286,7 @@ fn run(a: &args::Args) -> Result<(), String> {
         let mut replay_done = false;
         // the drone's setting up, as last seen
         let mut setting_up = None;
+        let mut hold_done = false;
         let mut pause_started: Option<(Instant, Option<u64>)> = None;
         let mut pause_done = !a.pause_test;
         let mut reload_done = a.reload_after.is_none();
@@ -349,6 +350,20 @@ fn run(a: &args::Args) -> Result<(), String> {
             }
             if s.step != last_step {
                 last_step = s.step;
+                if let Some(h) = a.hold.filter(|_| !hold_done) {
+                    if s.sim_time_s < h {
+                        send(
+                            shared,
+                            Command::Place {
+                                pos_cm: [0.0; 3],
+                                yaw_deg: 0.0,
+                            },
+                        );
+                    } else {
+                        println!("hold ended at {:.2} s", s.sim_time_s);
+                        hold_done = true;
+                    }
+                }
                 if setting_up != Some(s.setting_up) {
                     setting_up = Some(s.setting_up);
                     println!(
@@ -409,10 +424,11 @@ fn run(a: &args::Args) -> Result<(), String> {
                 last_print = Instant::now();
                 let v = s.vel_cm_s.iter().map(|c| c * c).sum::<f32>().sqrt() / 100.;
                 println!(
-                    "t={:.1} step={} z={:.2} m speed={v:.2} m/s armed={} crash={} lens={:.2} longest frame={:.0} ms",
+                    "t={:.1} step={} z={:.2} m floor={:.2} m speed={v:.2} m/s armed={} crash={} lens={:.2} longest frame={:.0} ms",
                     s.sim_time_s,
                     s.step,
                     s.pos_cm[2] / 100.,
+                    s.floor_cm / 100.,
                     s.armed,
                     s.crashed,
                     s.lens_k,

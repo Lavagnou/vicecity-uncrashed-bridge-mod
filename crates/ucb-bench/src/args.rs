@@ -33,6 +33,9 @@ pub struct Args {
     pub osd_image: bool,
     /// Phase 3 scenario: a big mesh, a moving platform under the armed drone, the ground.
     pub city: bool,
+    /// The drone placed at its start once per Uncrashed step until this simulated time (s), as
+    /// GTA's takeoff hold does while the city is built under it.
+    pub hold: Option<f64>,
 }
 
 impl Args {
@@ -105,6 +108,7 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         reload_after: None,
         osd_image: false,
         city: false,
+        hold: None,
     };
     while let Some(arg) = it.next() {
         let mut value = |name: &str| it.next().ok_or_else(|| format!("{name} expects a value"));
@@ -126,6 +130,13 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--rendered" => a.rendered = true,
             "--osd-image" => a.osd_image = true,
             "--city" => a.city = true,
+            "--hold" => {
+                let v = value("--hold")?;
+                a.hold = Some(
+                    v.parse()
+                        .map_err(|_| format!("--hold expects seconds, not \"{v}\""))?,
+                );
+            }
             "--capture" => {
                 a.capture = Some(value("--capture")?.into());
                 a.rendered = true;
