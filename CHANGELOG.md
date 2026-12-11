@@ -2,6 +2,11 @@
 
 ## 0.2.0 — unreleased
 
+- **Analog video**: Settings tab, FPV view card, **Video**: Digital (the image as rendered) or
+  Analog: noise, colour bleed, a soft picture and now and then a glitch (dashes, rows shifted,
+  bands of colour), measured on Uncrashed's own analog video. Taken from Uncrashed at the first
+  flight, like the other settings; Uncrashed's OSD follows the choice.
+
 - **Uncrashed's own files are never written**: flying with the mod's controls, Uncrashed could
   save a device's bindings as the mod had set them aside in its memory, and the player found them
   gone in Uncrashed. The Uncrashed the mod launches can no longer write, move or delete anything

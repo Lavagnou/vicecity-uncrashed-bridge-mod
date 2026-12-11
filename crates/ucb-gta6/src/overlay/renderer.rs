@@ -197,6 +197,8 @@ pub struct Renderer {
     /// LUID of this renderer's adapter.
     luid: u64,
     started: Instant,
+    /// The analog look's glitches.
+    glitches: crate::analog::Glitches,
 }
 
 type Pipelines = (
@@ -289,6 +291,7 @@ impl Renderer {
                 liveness: Liveness::default(),
                 luid,
                 started: Instant::now(),
+                glitches: crate::analog::Glitches::new(u64::from(std::process::id())),
             })
         }
     }
@@ -646,6 +649,22 @@ impl Renderer {
         frame: &OverlayFrame,
         textures: &egui::TexturesDelta,
     ) -> Result<(), String> {
+        let analog = frame.analog.then(|| {
+            let video_frame =
+                self.started.elapsed().as_millis() as u64 * crate::analog::VIDEO_FPS / 1000;
+            self.glitches.frame(video_frame)
+        });
+        self.draw_with(target, frame, textures, analog)
+    }
+
+    /// [`Renderer::draw`] with the analog look's frame given (`None`: off).
+    fn draw_with(
+        &mut self,
+        target: &ID3D12Resource,
+        frame: &OverlayFrame,
+        textures: &egui::TexturesDelta,
+        analog: Option<crate::analog::AnalogFrame>,
+    ) -> Result<(), String> {
         // SAFETY: live resource.
         let desc = unsafe { target.GetDesc() };
         let format = view_format(desc.Format)
@@ -718,16 +737,9 @@ impl Renderer {
             },
         };
         let (w, h) = (desc.Width as f32, desc.Height as f32);
-        let constants: [f32; 8] = [
-            frame.lens.k,
-            frame.lens.aspect,
-            if frame.lens.warp { 1.0 } else { 0.0 },
-            0.0,
-            frame.screen[0],
-            frame.screen[1],
-            0.0,
-            0.0,
-        ];
+        let constants = constants(frame, analog);
+        // the picture is redrawn for the lens or the analog look
+        let picture_pass = frame.lens.warp || analog.is_some();
         let viewport = D3D12_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
@@ -748,7 +760,7 @@ impl Renderer {
             self.device
                 .CreateRenderTargetView(target, Some(&rtv_desc), rtv);
             let list = &self.list;
-            if frame.lens.warp {
+            if picture_pass {
                 list.ResourceBarrier(&[
                     transition(
                         target,
@@ -783,11 +795,11 @@ impl Renderer {
             }
             list.SetDescriptorHeaps(&[Some(self.srv_heap.clone())]);
             list.SetGraphicsRootSignature(&self.root);
-            list.SetGraphicsRoot32BitConstants(0, 8, constants.as_ptr().cast(), 0);
+            list.SetGraphicsRoot32BitConstants(0, CONSTANTS as u32, constants.as_ptr().cast(), 0);
             list.OMSetRenderTargets(1, Some(&rtv), false, None);
             list.RSSetViewports(&[viewport]);
             list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            if frame.lens.warp {
+            if picture_pass {
                 list.RSSetScissorRects(&[full]);
                 list.SetPipelineState(&lens_pso);
                 list.SetGraphicsRootDescriptorTable(1, self.srv_gpu(0));
@@ -889,6 +901,31 @@ impl Renderer {
     }
 }
 
+/// Root constants of the passes: the lens (4), the OSD's screen (4), the analog look (4) and its
+/// bands of colour (4 x 4), as `shaders/lens.hlsl` declares them.
+const CONSTANTS: usize = 28;
+
+/// The passes' constants for `frame`, with the analog look's frame if it is on.
+fn constants(frame: &OverlayFrame, analog: Option<crate::analog::AnalogFrame>) -> [f32; CONSTANTS] {
+    let mut c = [0.0; CONSTANTS];
+    c[0] = frame.lens.k;
+    c[1] = frame.lens.aspect;
+    c[2] = if frame.lens.warp { 1.0 } else { 0.0 };
+    c[4] = frame.screen[0];
+    c[5] = frame.screen[1];
+    if let Some(a) = analog {
+        c[3] = 1.0;
+        // the shader reads the frame as a float: exact up to 2^24 (77 hours at 60 frames/s)
+        c[8] = (a.video_frame % (1 << 24)) as f32;
+        c[9] = a.glitch;
+        c[10] = a.jitter;
+        for (i, b) in a.bands.iter().enumerate() {
+            c[12 + 4 * i..15 + 4 * i].copy_from_slice(&[b.y0, b.y1, b.segment]);
+        }
+    }
+    c
+}
+
 fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature, String> {
     let range = D3D12_DESCRIPTOR_RANGE {
         RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
@@ -904,7 +941,7 @@ fn root_signature(device: &ID3D12Device) -> Result<ID3D12RootSignature, String> 
                 Constants: D3D12_ROOT_CONSTANTS {
                     ShaderRegister: 0,
                     RegisterSpace: 0,
-                    Num32BitValues: 8,
+                    Num32BitValues: CONSTANTS as u32,
                 },
             },
             ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
@@ -1166,6 +1203,11 @@ mod tests {
 
         /// A white frame, in the `PRESENT` state like a swap chain frame.
         fn white_target(&mut self) -> ID3D12Resource {
+            self.target_of([1.0, 1.0, 1.0, 1.0])
+        }
+
+        /// A frame of one colour, in the `PRESENT` state like a swap chain frame.
+        fn target_of(&mut self, color: [f32; 4]) -> ID3D12Resource {
             let mut desc = texture_desc(u64::from(W), H, DXGI_FORMAT_R8G8B8A8_UNORM);
             desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
             let target = committed(
@@ -1193,10 +1235,66 @@ mod tests {
                     D3D12_RESOURCE_STATE_PRESENT,
                     D3D12_RESOURCE_STATE_RENDER_TARGET,
                 )]);
-                list.ClearRenderTargetView(rtv, &[1.0, 1.0, 1.0, 1.0], None);
+                list.ClearRenderTargetView(rtv, &color, None);
                 list.ResourceBarrier(&[transition(
                     &target,
                     D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    D3D12_RESOURCE_STATE_PRESENT,
+                )]);
+            });
+            target
+        }
+
+        /// A frame holding `rgba` (W x H, rows top first), in the `PRESENT` state.
+        fn target_from(&mut self, rgba: &[u8]) -> ID3D12Resource {
+            assert_eq!(rgba.len(), (W * H * 4) as usize);
+            let target = self.target_of([0.0; 4]);
+            let pitch = (W * 4).next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+            let upload = Upload::new(&self.device, u64::from(pitch * H)).unwrap();
+            for y in 0..H as usize {
+                let row = &rgba[y * W as usize * 4..(y + 1) * W as usize * 4];
+                // SAFETY: the upload buffer is pitch * H bytes, kept mapped.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        row.as_ptr(),
+                        upload.mapped.add(y * pitch as usize),
+                        row.len(),
+                    );
+                }
+            }
+            self.run(|list| unsafe {
+                list.ResourceBarrier(&[transition(
+                    &target,
+                    D3D12_RESOURCE_STATE_PRESENT,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
+                )]);
+                let src = D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(&upload.buffer),
+                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                        PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                            Offset: 0,
+                            Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                                Width: W,
+                                Height: H,
+                                Depth: 1,
+                                RowPitch: pitch,
+                            },
+                        },
+                    },
+                };
+                let dst = D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(&target),
+                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                        SubresourceIndex: 0,
+                    },
+                };
+                list.CopyTextureRegion(&dst, 0, 0, 0, &src, None);
+                list.ResourceBarrier(&[transition(
+                    &target,
+                    D3D12_RESOURCE_STATE_COPY_DEST,
                     D3D12_RESOURCE_STATE_PRESENT,
                 )]);
             });
@@ -1298,6 +1396,7 @@ mod tests {
             osd: Vec::new(),
             screen: [W as f32, H as f32],
             flight: true,
+            analog: false,
         };
         renderer
             .draw(&target, &frame, &egui::TexturesDelta::default())
@@ -1332,6 +1431,7 @@ mod tests {
             osd: std::mem::take(&mut out.primitives),
             screen: out.screen,
             flight: true,
+            analog: false,
         };
         renderer.draw(&target, &frame, &out.textures).unwrap();
         out.textures.clear();
@@ -1456,12 +1556,161 @@ mod tests {
         (ring, image)
     }
 
+    /// Mean and spread of the pixels' luma in the box (x0, y0, x1, y1), 0 to 255.
+    fn luma_stats(pixels: &[[u8; 4]], (x0, y0, x1, y1): (u32, u32, u32, u32)) -> (f64, f64) {
+        let v: Vec<f64> = (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let p = pixel(pixels, x, y);
+                0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2])
+            })
+            .collect();
+        let mean = v.iter().sum::<f64>() / v.len() as f64;
+        let var = v.iter().map(|a| (a - mean) * (a - mean)).sum::<f64>() / v.len() as f64;
+        (mean, var.sqrt())
+    }
+
+    /// The analog look over a grey picture: noise around the grey (its level kept within the
+    /// curve's reach), a dark border, a new noise each video frame; off, the picture is untouched.
+    #[test]
+    fn analog_look_noisy_around_the_picture() {
+        let mut gpu = Gpu::new();
+        let mut renderer = Renderer::new(gpu.queue.clone()).unwrap();
+        let grey = [0.5, 0.5, 0.5, 1.0];
+        let frame = OverlayFrame {
+            analog: true,
+            ..frame_for_test(true)
+        };
+        let target = gpu.target_of(grey);
+        renderer
+            .draw(&target, &frame, &egui::TexturesDelta::default())
+            .unwrap();
+        renderer.wait_idle();
+        let first = gpu.read(&target);
+        let centre = (W / 4, H / 4, 3 * W / 4, 3 * H / 4);
+        let (mean, spread) = luma_stats(&first, centre);
+        assert!((mean - 128.0).abs() < 25.0, "level {mean}");
+        assert!(spread > 3.0, "noise spread {spread}");
+        assert!(
+            luma_stats(&first, (0, H / 4, 1, 3 * H / 4)).0 < mean * 0.5,
+            "left border"
+        );
+        assert!(
+            luma_stats(&first, (W / 4, 0, 3 * W / 4, 1)).0 < mean * 0.5,
+            "top border"
+        );
+        // two video frames later
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        let target = gpu.target_of(grey);
+        renderer
+            .draw(&target, &frame, &egui::TexturesDelta::default())
+            .unwrap();
+        renderer.wait_idle();
+        let second = gpu.read(&target);
+        let changed = first.iter().zip(&second).filter(|(a, b)| a != b).count();
+        assert!(changed > (W * H / 2) as usize, "{changed} pixels changed");
+        // off: untouched
+        let target = gpu.target_of(grey);
+        let before = gpu.read(&target);
+        renderer
+            .draw(
+                &target,
+                &frame_for_test(true),
+                &egui::TexturesDelta::default(),
+            )
+            .unwrap();
+        renderer.wait_idle();
+        assert_eq!(gpu.read(&target), before);
+    }
+
+    /// For `tools/analog_fit.py compare`: Uncrashed's image as rendered (`UCB_ANALOG_REF`, raw
+    /// RGBA 1280 x 720 from `analog_fit.py export-ref`) through the mod's analog look, 60 quiet
+    /// video frames written to `UCB_ANALOG_OUT` as `ucb-analog-NNNN.bmp`, then one of each kind
+    /// of glitch (`ucb-glitch-dashes.bmp`, `-jitter`, `-bands`).
+    #[test]
+    #[ignore = "renders captures for the analog fit"]
+    fn analog_renders_for_the_fit() {
+        let (Ok(src), Ok(out)) = (
+            std::env::var("UCB_ANALOG_REF"),
+            std::env::var("UCB_ANALOG_OUT"),
+        ) else {
+            panic!("UCB_ANALOG_REF and UCB_ANALOG_OUT not set");
+        };
+        let rgba = std::fs::read(src).unwrap();
+        let mut gpu = Gpu::new();
+        let mut renderer = Renderer::new(gpu.queue.clone()).unwrap();
+        let frame = frame_for_test(true);
+        // 60 quiet frames, then the first frames of each kind of glitch the CPU decides
+        let mut glitches = crate::analog::Glitches::new(3);
+        let mut found = [None; 3];
+        for f in 0..20_000 {
+            let a = glitches.frame(f);
+            let kind = if a.bands[0].y1 > a.bands[0].y0 {
+                2
+            } else if a.jitter > 0.0 {
+                1
+            } else if a.glitch > 0.5 {
+                0
+            } else {
+                continue;
+            };
+            found[kind].get_or_insert(a);
+        }
+        let quiet = (0..60u32).map(|i| crate::analog::AnalogFrame {
+            video_frame: 1000 + i,
+            ..Default::default()
+        });
+        let names = ["dashes", "jitter", "bands"];
+        let shots = quiet
+            .enumerate()
+            .map(|(i, a)| (format!("ucb-analog-{i:04}.bmp"), a))
+            .chain(
+                found
+                    .iter()
+                    .zip(names)
+                    .filter_map(|(a, n)| a.map(|a| (format!("ucb-glitch-{n}.bmp"), a))),
+            );
+        for (name, analog) in shots {
+            let target = gpu.target_from(&rgba);
+            renderer
+                .draw_with(
+                    &target,
+                    &frame,
+                    &egui::TexturesDelta::default(),
+                    Some(analog),
+                )
+                .unwrap();
+            renderer.wait_idle();
+            let px = gpu.read(&target);
+            let mut bmp = Vec::with_capacity(54 + px.len() * 3);
+            let size = 54 + W * H * 3;
+            bmp.extend(b"BM");
+            bmp.extend(size.to_le_bytes());
+            bmp.extend([0u8; 4]);
+            bmp.extend(54u32.to_le_bytes());
+            bmp.extend(40u32.to_le_bytes());
+            bmp.extend(W.to_le_bytes());
+            bmp.extend(H.to_le_bytes());
+            bmp.extend(1u16.to_le_bytes());
+            bmp.extend(24u16.to_le_bytes());
+            bmp.extend([0u8; 24]);
+            for y in (0..H).rev() {
+                for x in 0..W {
+                    let p = pixel(&px, x, y);
+                    bmp.extend([p[2], p[1], p[0]]);
+                }
+            }
+            std::fs::write(format!("{out}/{name}"), bmp).unwrap();
+        }
+    }
+
     fn frame_for_test(flight: bool) -> OverlayFrame {
         OverlayFrame {
             lens: LensPass::NONE,
             osd: Vec::new(),
             screen: [W as f32, H as f32],
             flight,
+            analog: false,
         }
     }
 
@@ -1614,6 +1863,7 @@ mod tests {
                 osd: std::mem::take(&mut out.primitives),
                 screen: out.screen,
                 flight: true,
+                analog: false,
             };
             let target = gpu.white_target();
             renderer.draw(&target, &frame, &out.textures).unwrap();
@@ -1782,6 +2032,7 @@ mod tests {
                     osd: std::mem::take(&mut out.primitives),
                     screen: out.screen,
                     flight: true,
+                    analog: false,
                 };
                 let target = gpu.white_target();
                 renderer.draw(&target, &frame, &out.textures).unwrap();

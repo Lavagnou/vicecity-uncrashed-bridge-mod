@@ -3,6 +3,7 @@
 //! `docs/architecture.md`.
 
 pub mod adapter;
+pub mod analog;
 pub mod binding;
 pub mod boot;
 pub mod bridge;

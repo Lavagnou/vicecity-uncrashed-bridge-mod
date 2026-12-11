@@ -4,8 +4,11 @@
 
 use std::ffi::c_void;
 
-/// The Uncrashed lens (`shaders/lens.hlsl`).
-pub const LENS: &str = include_str!("../../shaders/lens.hlsl");
+/// The Uncrashed lens (`shaders/lens.hlsl`) and the analog look (`shaders/analog.hlsl`), one pass.
+pub const LENS: &str = concat!(
+    include_str!("../../shaders/lens.hlsl"),
+    include_str!("../../shaders/analog.hlsl")
+);
 /// The egui meshes of the OSD (`shaders/osd.hlsl`).
 pub const OSD: &str = include_str!("../../shaders/osd.hlsl");
 /// Uncrashed's own OSD image (`shaders/image.hlsl`).

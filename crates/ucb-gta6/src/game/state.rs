@@ -961,6 +961,8 @@ impl ModState {
                 osd: out.primitives,
                 flight: matches!(self.mode, Mode::Flying(_)),
                 screen: out.screen,
+                analog: matches!(self.mode, Mode::Flying(_))
+                    && self.settings.analog_video == Some(true),
             }),
             out.textures,
         );

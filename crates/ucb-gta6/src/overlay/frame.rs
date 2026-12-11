@@ -17,6 +17,8 @@ pub struct OverlayFrame {
     pub screen: [f32; 2],
     /// The player is flying: Uncrashed's own OSD image is drawn only then.
     pub flight: bool,
+    /// The analog video look over the picture (under the OSD).
+    pub analog: bool,
 }
 
 static FRAME: Mutex<Option<Arc<OverlayFrame>>> = Mutex::new(None);

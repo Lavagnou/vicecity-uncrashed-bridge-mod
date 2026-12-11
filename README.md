@@ -50,7 +50,7 @@ background. Both games then run side by side:
 - **Uncrashed** simulates the drone: physics, motors, battery, propeller damage, your controller
   and your rates. It also draws its own OSD, which the mod shows over GTA's image.
 - **GTA VI** draws the world. The mod moves GTA's camera onto the drone every frame and applies
-  an FPV lens, like Uncrashed's.
+  an FPV lens, like Uncrashed's, and an analog video look if you fly analog.
 - **The city's shapes** around the drone (buildings, ground, props) are read from GTA and sent
   to Uncrashed, so the drone collides with them.
 - **Your character** is hidden safely underground while you fly. When you stop, they come back
@@ -165,9 +165,9 @@ from GTA or Uncrashed).
 
 ### Settings
 
-The FPV view (field of view, lens distortion, camera angle), the flight settings (propeller
-damage, infinite battery, drone volume) and the size of the menu. Next to each value, the one
-set in Uncrashed, for reference.
+The FPV view (field of view, lens distortion, camera angle, digital or analog video), the
+flight settings (propeller damage, infinite battery, drone volume) and the size of the menu.
+Next to each value, the one set in Uncrashed, for reference.
 
 **Uncrashed in the background:** close Uncrashed after a number of minutes without FPV mode,
 and launch it with GTA so that your first flight is instant. Both are off by default. Launching
