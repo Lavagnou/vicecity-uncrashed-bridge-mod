@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 — unreleased
+
+- **LarpCity** (1.3.0) supported, besides the CNF build of larp: it loads the mod by itself, no
+  loader needed (see the README's installation).
+- **Gamepads and radios** are listed and read under LarpCity too: the mod reads them itself
+  (DirectInput, XInput for the menu) when the launcher has no SDL. Radio axes are read by their
+  type (a RadioMaster TX15's throttle was missed).
+- **The drone is silent while Uncrashed is paused**: after the FPV mode stopped, its motors could
+  be heard for as long as Uncrashed stayed open.
+- **Close Uncrashed** from the Flight tab, to get its memory back.
+- Settings tab, **Uncrashed in the background**: close it after a number of minutes without FPV
+  mode, and launch it with GTA (both off by default).
+
 ## 0.1.0 — first public version
 
 - Fly Uncrashed's drone in GTA VI (larp): Uncrashed runs in the background and simulates the

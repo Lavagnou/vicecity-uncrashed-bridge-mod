@@ -25,9 +25,9 @@ GTA's buildings, trees and ground.
 >
 > **Updates of Uncrashed or larp will probably break the mod.** It relies on the inner workings
 > of both games, which can change with any update, and there is no guarantee that it will work
-> with any version other than the ones it was made with (Uncrashed Steam build 26145167, larp of
-> December 2026). If the mod stops working after an update, wait for a fixed version of the mod,
-> or roll back the game if you can.
+> with any version other than the ones it was made with (Uncrashed Steam build 26145167,
+> LarpCity 1.3.0 and the CNF build of larp of December 2026). If the mod stops working after an
+> update, wait for a fixed version of the mod, or roll back the game if you can.
 
 ## Contents
 
@@ -62,7 +62,8 @@ GTA is changed in memory only, for the session.
 ## What you need
 
 - Windows 10 or 11, 64-bit.
-- **GTA VI for PC**, started with the **larp** launcher (CNF-Larp).
+- **GTA VI for PC**, started with the **larp** launcher: **LarpCity** (1.3.0 or later) or the
+  CNF build of larp (CNF-Larp).
 - **Uncrashed**, installed and owned on Steam. Steam must be running.
 - A radio transmitter in USB joystick mode, or a gamepad. The mod uses the controls you set up
   in Uncrashed.
@@ -70,24 +71,36 @@ GTA is changed in memory only, for the session.
 
 ## Installation
 
-1. Download `vicecity-uncrashed-bridge-mod-0.1.0.zip` from the
+1. Download the latest `vicecity-uncrashed-bridge-mod-<version>.zip` from the
    [**Releases page**](../../releases/latest).
-2. Open the larp folder: press <kbd>Win</kbd> + <kbd>R</kbd>, type `%LOCALAPPDATA%\CNF-Larp`,
-   then press <kbd>Enter</kbd>.
-3. If `bin\winmm.dll` already exists there, make a copy of it somewhere safe. It belongs to
-   another mod loader, and the mod's own loader replaces it.
-4. Copy the zip's `bin` and `mods` folders into `CNF-Larp`, and merge them with the folders
-   already there. You should end up with:
+2. Open your larp folder: the one that holds `bin\larp.exe`.
+   - **LarpCity**: the `Larp` folder you extracted LarpCity into.
+   - **CNF build**: press <kbd>Win</kbd> + <kbd>R</kbd>, type `%LOCALAPPDATA%\CNF-Larp`, then
+     press <kbd>Enter</kbd>.
+3. Copy the zip's files into it, and merge them with the folders already there:
+   - **LarpCity**: copy the **`mods`** folder only. LarpCity loads mods by itself, so don't copy
+     `bin\winmm.dll`. You should end up with:
 
-   ```
-   CNF-Larp\
-   ├── bin\winmm.dll             the mod loader (loads every DLL in mods\)
-   └── mods\
-       ├── ucb_gta6.dll          the mod itself
-       └── ucb\ucb_uncrashed.dll the bridge, loaded into Uncrashed
-   ```
+     ```
+     Larp\
+     └── mods\
+         ├── ucb_gta6.dll          the mod itself
+         └── ucb\ucb_uncrashed.dll the bridge, loaded into Uncrashed
+     ```
 
-5. **Close Uncrashed** if it is running. The mod launches it itself when you need it.
+   - **CNF build**: copy the **`bin`** and **`mods`** folders. If `bin\winmm.dll` already
+     exists there, make a copy of it somewhere safe first: it belongs to another mod loader, and
+     the mod's own loader replaces it. You should end up with:
+
+     ```
+     CNF-Larp\
+     ├── bin\winmm.dll             the mod loader (loads every DLL in mods\)
+     └── mods\
+         ├── ucb_gta6.dll          the mod itself
+         └── ucb\ucb_uncrashed.dll the bridge, loaded into Uncrashed
+     ```
+
+4. **Close Uncrashed** if it is running. The mod launches it itself when you need it.
 
 That's it. Start GTA VI with larp as usual.
 
@@ -104,7 +117,11 @@ That's it. Start GTA VI with larp as usual.
 **Tips:**
 
 - **Prepare Uncrashed** launches Uncrashed in the background without taking off, so that the
-  next takeoff is instant.
+  next takeoff is instant. **Close Uncrashed** closes it to get its memory back once you are done
+  flying; it starts again at your next flight.
+- Uncrashed stays open in the background between flights (paused and silent). In the
+  **Settings** tab, you can have it closed after a number of minutes without FPV mode, or
+  launched as soon as your game is loaded. Both are off by default.
 - In the **Controls** tab, you can assign a key, a gamepad button or a radio switch to start and
   stop FPV mode without opening the menu. With a switch, its position is the mode.
 - **Reset**: a first press resets the drone after a crash. A second press within 3 seconds
@@ -119,7 +136,7 @@ you change in the menu stays in the mod and is never written back to Uncrashed.
 
 ### Flight
 
-Start or stop FPV mode, launch Uncrashed in advance, and see its status.
+Start or stop FPV mode, launch Uncrashed in advance or close it, and see its status.
 
 ### Drone
 
@@ -140,7 +157,9 @@ double-click it to type one. **Re-import from Uncrashed** takes them from Uncras
 
 The control that starts and stops FPV mode, and the device that flies the drone. That device's
 mapping (sticks, arm, turtle flip, reset, respawn point) is taken from Uncrashed the first time,
-and you can change it here, with a stick calibration.
+and you can change it here, with a stick calibration. Gamepads and radios plugged into your PC
+are listed by their name (the mod reads them itself, in the background, without taking them away
+from GTA or Uncrashed).
 
 ![Controls tab](docs/images/menu-controls.png)
 
@@ -149,6 +168,11 @@ and you can change it here, with a stick calibration.
 The FPV view (field of view, lens distortion, camera angle), the flight settings (propeller
 damage, infinite battery, drone volume) and the size of the menu. Next to each value, the one
 set in Uncrashed, for reference.
+
+**Uncrashed in the background:** close Uncrashed after a number of minutes without FPV mode,
+and launch it with GTA so that your first flight is instant. Both are off by default. Launching
+it with GTA keeps Uncrashed running for your whole game session, even when you don't fly: only
+turn it on if your PC runs both games at once with ease.
 
 ![Settings tab](docs/images/menu-settings.png)
 
@@ -166,20 +190,25 @@ set in Uncrashed, for reference.
 
 ## Troubleshooting
 
-- **F11 does nothing:** check that the three files are in the right folders (see
-  [Installation](#installation)), and that larp loaded the mods.
+- **F11 does nothing:** check that the files are in the right folders (see
+  [Installation](#installation)), and that larp loaded the mods (LarpCity's `logs\play.log`
+  says `mod loaded`).
 - **"Uncrashed not launched" or "Steam did not launch Uncrashed":** start Steam, check that you
   own Uncrashed and that it is installed, and close it if it was already running.
-- **Something else:** the mod's logs are in `%LOCALAPPDATA%\CNF-Larp\logs\` (`ucb-gta6-*.log`
-  for the mod, `ucb-loader.log` for the loader). Attach them when you report a problem.
+- **My gamepad or radio is not listed in the Controls tab:** plug it in before opening the
+  menu, and check that Windows sees it (<kbd>Win</kbd> + <kbd>R</kbd>, `joy.cpl`). A radio must
+  be in USB joystick mode.
+- **Something else:** the mod's logs are in the `logs` folder of your larp folder
+  (`ucb-gta6-*.log` for the mod, `ucb-loader.log` for the CNF loader), and the bridge's logs in
+  `mods\ucb\`. Attach them when you report a problem.
 
 The mod's own settings are in `%APPDATA%\ucb-gta6\settings.toml`. Delete this file to start again
 from Uncrashed's settings.
 
 ## Uninstalling
 
-Delete `mods\ucb_gta6.dll`, the `mods\ucb` folder and `bin\winmm.dll` from `CNF-Larp`. If you had
-another `winmm.dll` before, put your copy back.
+Delete `mods\ucb_gta6.dll` and the `mods\ucb` folder from your larp folder. On the CNF build,
+delete `bin\winmm.dll` too, and if you had another `winmm.dll` before, put your copy back.
 
 ## For developers
 
@@ -197,6 +226,7 @@ The mod is written in Rust. The workspace has six crates:
 ```powershell
 cargo test --workspace            # tests
 & .\tools\install.ps1             # builds and installs into CNF-Larp (larp must be closed)
+& .\tools\install.ps1 -Larp <dir> # ... or into another larp folder (LarpCity: no loader)
 & .\tools\package.ps1             # builds the release zip into dist\
 ```
 

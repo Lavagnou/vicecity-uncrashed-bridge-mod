@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Builds the released version and packs it for a GitHub release:
 #   dist\vicecity-uncrashed-bridge-mod-<version>.zip
-# Its folders mirror %LOCALAPPDATA%\CNF-Larp (bin\winmm.dll, mods\ucb_gta6.dll,
-# mods\ucb\ucb_uncrashed.dll): the player extracts it there.
+# Its folders mirror a larp folder (mods\ucb_gta6.dll, mods\ucb\ucb_uncrashed.dll, and for CNF
+# builds of larp only, the mod loader bin\winmm.dll): the player copies them there.
 #
 # The build machine's paths are kept out of the DLLs (source paths remapped, PDB path reduced to
 # its file name), and the script refuses to pack if the user profile path is still found.
@@ -58,13 +58,17 @@ Copy-Item 'LICENSE' $stage
 @"
 vicecity-uncrashed-bridge-mod $version
 
-Install: copy the bin and mods folders into %LOCALAPPDATA%\CNF-Larp
-(merge them with the folders already there). If bin\winmm.dll already
-exists, keep a copy of it first. Full guide, source code and licence:
-the GitHub repository this release comes from (README.md).
+Install, in your larp folder (the one holding bin\larp.exe):
+- LarpCity: copy the mods folder only (merge it with the one there).
+  LarpCity loads mods itself: do not copy bin\winmm.dll.
+- CNF builds of larp (%LOCALAPPDATA%\CNF-Larp): copy the bin and mods
+  folders (merge them). If bin\winmm.dll already exists, keep a copy of
+  it first.
+Full guide, source code and licence: the GitHub repository this release
+comes from (README.md).
 
-Uninstall: delete mods\ucb_gta6.dll, the mods\ucb folder and
-bin\winmm.dll (or put your previous winmm.dll back).
+Uninstall: delete mods\ucb_gta6.dll and the mods\ucb folder, and on CNF
+builds bin\winmm.dll (or put your previous winmm.dll back).
 "@ | Set-Content -Encoding utf8 (Join-Path $stage 'INSTALL.txt')
 
 $zip = "dist\$name.zip"
