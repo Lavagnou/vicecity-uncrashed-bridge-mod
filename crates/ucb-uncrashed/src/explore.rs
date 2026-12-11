@@ -778,6 +778,13 @@ fn type_desc(ue: &Ue, p: usize) -> String {
     }
 }
 
+/// `obj`'s values (its class and parents), structs and arrays two levels deep.
+pub(crate) fn object_values(ue: &Ue, out: &mut String, obj: UObjectPtr) {
+    if let Some(c) = ue.class_of(obj) {
+        values(ue, out, c, obj.0, 1, 2);
+    }
+}
+
 /// `obj`'s class and its parents up to the engine's component classes: properties, functions,
 /// then `obj`'s values.
 pub(crate) fn describe_object(ue: &Ue, out: &mut String, obj: UObjectPtr) {

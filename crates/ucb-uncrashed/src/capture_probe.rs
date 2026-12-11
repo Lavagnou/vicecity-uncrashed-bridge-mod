@@ -39,6 +39,8 @@ static WANTED_CLEAR: Mutex<Option<(String, PathBuf)>> = Mutex::new(None);
 static PRESENTS: AtomicU64 = AtomicU64::new(0);
 /// The next capture: its file name stem and folder.
 static WANTED: Mutex<Option<(String, PathBuf)>> = Mutex::new(None);
+/// The capture asked for is saved at full size, colour only.
+static FULL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Lines for the explore log, written on the render thread.
 static REPORT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -136,7 +138,7 @@ unsafe fn inspect(rtv: *mut c_void, color: *const f32, stats: bool) {
                     "capture {name}: at the clear of {:#x}",
                     tex.as_raw() as usize
                 ));
-                if let Err(e) = capture_texture(&tex, &name, &dir) {
+                if let Err(e) = capture_texture(&tex, &name, &dir, false) {
                     report(format!("capture {name}: {e}"));
                 }
             }
@@ -202,11 +204,25 @@ pub fn take_report() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Captures the next presented frame.
+/// Captures the next presented frame (two half-size BMPs, colour and alpha).
 pub fn request(name: &str, dir: PathBuf) {
     if let Ok(mut w) = WANTED.lock() {
+        FULL.store(false, Ordering::Relaxed);
         *w = Some((name.to_owned(), dir));
     }
+}
+
+/// Captures the next presented frame at full size, colour only (`ucb-capture-<name>.bmp`).
+pub fn request_full(name: &str, dir: PathBuf) {
+    if let Ok(mut w) = WANTED.lock() {
+        FULL.store(true, Ordering::Relaxed);
+        *w = Some((name.to_owned(), dir));
+    }
+}
+
+/// Is a capture asked for and not yet taken?
+pub fn pending() -> bool {
+    WANTED.lock().is_ok_and(|w| w.is_some())
 }
 
 fn report(s: String) {
@@ -247,7 +263,7 @@ unsafe fn capture(this: *mut c_void, name: &str, dir: &std::path::Path) -> Resul
             cdesc.SwapEffect,
             cdesc.Windowed
         ));
-        capture_texture(&tex, name, dir)
+        capture_texture(&tex, name, dir, FULL.load(Ordering::Relaxed))
     }
 }
 
@@ -259,6 +275,7 @@ unsafe fn capture_texture(
     tex: &ID3D11Texture2D,
     name: &str,
     dir: &std::path::Path,
+    full: bool,
 ) -> Result<(), String> {
     // SAFETY: caller's contract.
     unsafe {
@@ -318,6 +335,19 @@ unsafe fn capture_texture(
                 [0, 0, 0, 0]
             }
         };
+        if full {
+            let mut rgb = Vec::with_capacity(w * h * 3);
+            for y in (0..h).rev() {
+                for x in 0..w {
+                    let [r, g, b, _] = px(x, y);
+                    rgb.extend([b, g, r]);
+                }
+            }
+            ctx.Unmap(&staging, 0);
+            write_bmp(&dir.join(format!("ucb-capture-{name}.bmp")), w, h, &rgb)?;
+            report(format!("capture {name}: {w}x{h} written"));
+            return Ok(());
+        }
         let mut hist = [0u64; 3];
         let mut lit = 0u64;
         for y in (0..h).step_by(2) {

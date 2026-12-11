@@ -31,6 +31,9 @@ pub mod respawn;
 pub mod retry;
 pub mod save_guard;
 pub mod session;
+#[cfg(windows)]
+#[cfg(feature = "dev-probes")]
+pub mod signal_test;
 pub mod tick;
 pub mod ue;
 pub mod world;

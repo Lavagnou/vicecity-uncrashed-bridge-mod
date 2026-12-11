@@ -24,6 +24,8 @@ mod with_tools {
     pub struct DevTools {
         explore: crate::explore::Explorer,
         lens_test: crate::lens_test::LensTest,
+        #[cfg(windows)]
+        signal_test: crate::signal_test::SignalTest,
     }
 
     impl Default for DevTools {
@@ -39,6 +41,8 @@ mod with_tools {
             DevTools {
                 explore: crate::explore::Explorer::from_trigger_file(),
                 lens_test: crate::lens_test::LensTest::from_trigger_file(),
+                #[cfg(windows)]
+                signal_test: crate::signal_test::SignalTest::from_trigger_file(),
             }
         }
 
@@ -53,6 +57,8 @@ mod with_tools {
         ) -> Option<String> {
             self.explore.tick(ue, now_ms, pawn.is_some());
             self.explore.collisions_tick(ue, now_ms, world, pawn);
+            #[cfg(windows)]
+            self.signal_test.tick(ue, now_ms, pawn);
             self.lens_test.tick(ue, now_ms, pawn)
         }
     }
