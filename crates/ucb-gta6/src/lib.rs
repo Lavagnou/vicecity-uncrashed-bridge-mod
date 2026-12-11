@@ -14,6 +14,7 @@ pub mod game;
 pub mod hook;
 pub mod hud;
 pub mod image;
+pub mod lifecycle;
 pub mod log;
 pub mod menu;
 pub mod overlay;

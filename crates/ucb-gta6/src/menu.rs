@@ -19,6 +19,8 @@ pub enum MenuAction {
     StopFpv,
     /// Launch Uncrashed without taking off.
     Prepare,
+    /// Close Uncrashed (its memory back), on the ground.
+    CloseUncrashed,
     /// Wait for the next key, button or axis.
     Assign,
     ClearBinding,
@@ -500,6 +502,19 @@ fn tab_flight(ui: &mut egui::Ui, d: &MenuData<'_>, actions: &mut Vec<MenuAction>
                 .clicked()
             {
                 actions.push(MenuAction::Prepare);
+            }
+            let running = matches!(d.state, Uncrashed::Starting | Uncrashed::Ready);
+            if ui
+                .add_enabled(
+                    running && !d.flying,
+                    egui::Button::new("Close Uncrashed").min_size(egui::vec2(0.0, 40.0)),
+                )
+                .on_hover_text(
+                    "Close Uncrashed to get its memory back (relaunched at the next flight)",
+                )
+                .clicked()
+            {
+                actions.push(MenuAction::CloseUncrashed);
             }
         });
     });
@@ -1311,6 +1326,61 @@ fn fpv_view_rows(
     );
 }
 
+/// Warning colour (the launch with the game).
+const WARNING: egui::Color32 = egui::Color32::from_rgb(255, 170, 60);
+
+/// When Uncrashed is closed and launched besides the FPV mode.
+fn background_rows(ui: &mut egui::Ui, r: &mut Settings, actions: &mut Vec<MenuAction>) {
+    use crate::lifecycle::{DEFAULT_IDLE_MINUTES, IDLE_MINUTES};
+    ui.horizontal(|ui| {
+        let mut on = r.close_after_min.is_some();
+        if ui
+            .checkbox(&mut on, "Close Uncrashed after")
+            .on_hover_text("Uncrashed, left running without FPV mode, is closed to free its memory")
+            .changed()
+        {
+            r.close_after_min = on.then_some(DEFAULT_IDLE_MINUTES);
+            actions.push(MenuAction::SaveSettings);
+        }
+        let mut minutes = r.close_after_min.unwrap_or(DEFAULT_IDLE_MINUTES);
+        let resp = ui.add_enabled(
+            on,
+            egui::DragValue::new(&mut minutes)
+                .range(IDLE_MINUTES)
+                .suffix(" min"),
+        );
+        if on && resp.changed() {
+            r.close_after_min = Some(minutes);
+        }
+        if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+            actions.push(MenuAction::SaveSettings);
+        }
+        ui.label("without FPV mode");
+    });
+    ui.add_space(6.0);
+    if ui
+        .checkbox(&mut r.launch_with_game, "Launch Uncrashed with GTA")
+        .on_hover_text(
+            "Uncrashed starts as soon as your game is loaded: the first flight is instant",
+        )
+        .changed()
+    {
+        actions.push(MenuAction::SaveSettings);
+    }
+    ui.label(
+        egui::RichText::new(
+            "⚠ Warning: Uncrashed then runs beside GTA for the whole session, even when you do not fly, \
+             and uses a lot of memory, processor and graphics card. Only turn it on if your PC runs \
+             both games at once with ease.",
+        )
+        .color(WARNING),
+    );
+    note(
+        ui,
+        "Off by default. Close Uncrashed any time from the Flight tab.",
+    );
+}
+
 fn tab_settings(
     ui: &mut egui::Ui,
     r: &mut Settings,
@@ -1337,6 +1407,9 @@ fn tab_settings(
             ui,
             "Taken from Uncrashed at the first flight, then the mod's own. Uncrashed's settings are never changed.",
         );
+    });
+    card(ui, "Uncrashed in the background", |ui| {
+        background_rows(ui, r, actions)
     });
     card(ui, "Interface", |ui| {
         ui.horizontal(|ui| {
@@ -1741,7 +1814,14 @@ mod tests {
         let a = click_full(&ctx, &mut m, &mut r, angle, &[], &[]);
         assert_eq!(r.cam_angle_deg, Some(25.0));
         assert!(a.contains(&MenuAction::SaveSettings), "{a:?}");
-        let shapes = scrolled_by(&ctx, &mut m, &mut r, &[], &[], &[], 2000.0);
+        // scrolled down to the Flight card (other cards follow it)
+        let mut shapes = Vec::new();
+        for _ in 0..20 {
+            shapes = scrolled_by(&ctx, &mut m, &mut r, &[], &[], &[], 100.0);
+            if text_rect(&shapes, "Uncrashed: 60 %").is_some() {
+                break;
+            }
+        }
         assert!(text_rect(&shapes, "Flight").is_some());
         // the mod's own choice
         let high = text_rect(&shapes, "High").unwrap().center();
@@ -1766,6 +1846,60 @@ mod tests {
                 _ => assert_eq!(r.drone_volume, Some(0.6)),
             }
         }
+    }
+
+    #[test]
+    fn uncrashed_closed_from_the_flight_tab() {
+        let ctx = egui::Context::default();
+        let mut m = MenuModel {
+            open: true,
+            tab: Tab::Flight,
+            ..MenuModel::default()
+        };
+        let mut r = Settings::default();
+        image_full(&ctx, &mut m, &mut r, vec![], &[], &[]);
+        let (shapes, _) = image_full(&ctx, &mut m, &mut r, vec![], &[], &[]);
+        let p = text_rect(&shapes, "Close Uncrashed").unwrap().center();
+        let a = click_full(&ctx, &mut m, &mut r, p, &[], &[]);
+        assert!(a.contains(&MenuAction::CloseUncrashed), "{a:?}");
+    }
+
+    #[test]
+    fn background_options_off_until_turned_on() {
+        let ctx = egui::Context::default();
+        let mut m = MenuModel {
+            open: true,
+            tab: Tab::Settings,
+            ..MenuModel::default()
+        };
+        let mut r = Settings::default();
+        assert_eq!(r.close_after_min, None, "never closed by default");
+        assert!(!r.launch_with_game, "not launched with the game by default");
+        image_full(&ctx, &mut m, &mut r, vec![], &[], &[]);
+        let shapes = scrolled(&ctx, &mut m, &mut r, &[], &[]);
+        assert!(
+            shapes.iter().any(|s| match &s.shape {
+                egui::Shape::Text(t) => t.galley.job.text.contains("Warning: Uncrashed then runs"),
+                _ => false,
+            }),
+            "the launch with the game is warned about"
+        );
+        let p = text_rect(&shapes, "Close Uncrashed after")
+            .unwrap()
+            .center();
+        let a = click_full(&ctx, &mut m, &mut r, p, &[], &[]);
+        assert_eq!(
+            r.close_after_min,
+            Some(crate::lifecycle::DEFAULT_IDLE_MINUTES)
+        );
+        assert!(a.contains(&MenuAction::SaveSettings), "{a:?}");
+        let (shapes, _) = image_full(&ctx, &mut m, &mut r, vec![], &[], &[]);
+        let p = text_rect(&shapes, "Launch Uncrashed with GTA")
+            .unwrap()
+            .center();
+        let a = click_full(&ctx, &mut m, &mut r, p, &[], &[]);
+        assert!(r.launch_with_game);
+        assert!(a.contains(&MenuAction::SaveSettings), "{a:?}");
     }
 
     fn controls_tab() -> MenuModel {

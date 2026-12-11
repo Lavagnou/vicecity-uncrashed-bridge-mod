@@ -97,6 +97,10 @@ pub struct ModState {
     hud_gate: HudGate,
     /// The game's own moves of the character beyond the hold radius, watched.
     move_guard: crate::game::game_move::MoveGuard,
+    /// Uncrashed closed after the minutes without FPV mode the player set.
+    idle_close: crate::lifecycle::IdleClose,
+    /// Uncrashed launched with the game, if the player asked for it.
+    launch_with_game: crate::lifecycle::LaunchWithGame,
 }
 
 impl ModState {
@@ -137,6 +141,8 @@ impl ModState {
             last_sys: None,
             hud_gate: HudGate::default(),
             move_guard: crate::game::game_move::MoveGuard::default(),
+            idle_close: crate::lifecycle::IdleClose::default(),
+            launch_with_game: crate::lifecycle::LaunchWithGame::default(),
         }
     }
 
@@ -174,6 +180,37 @@ impl ModState {
         }
     }
 
+    /// Uncrashed launched with the game, and closed after the minutes without FPV mode, as
+    /// the player set them.
+    fn uncrashed_lifecycle(&mut self, in_game: bool) {
+        let Some(b) = self.bridge.as_ref() else {
+            return;
+        };
+        if self
+            .launch_with_game
+            .update(self.settings.launch_with_game, in_game)
+        {
+            tracing::info!("Uncrashed launched with the game (Settings tab)");
+            b.send(Request::Prepare);
+        }
+        let running = matches!(
+            b.state(),
+            crate::bridge::Uncrashed::Starting | crate::bridge::Uncrashed::Ready
+        );
+        let flying = !matches!(self.mode, Mode::Ground);
+        let minutes = self.settings.close_after_min;
+        if self
+            .idle_close
+            .update(minutes, running, flying, Instant::now())
+        {
+            b.send(Request::Shutdown);
+            self.say(format!(
+                "Uncrashed closed after {} min without FPV mode",
+                minutes.unwrap_or_default()
+            ));
+        }
+    }
+
     fn say(&mut self, text: impl Into<String>) {
         let text = text.into();
         tracing::info!("message: {text}");
@@ -206,6 +243,7 @@ impl ModState {
         if player.is_none() && self.menu.open {
             self.menu.close();
         }
+        self.uncrashed_lifecycle(player.is_some());
         let (mut inputs, pointer) = if self.menu.open {
             wndproc::take()
         } else {
@@ -435,6 +473,15 @@ impl ModState {
             MenuAction::Prepare => {
                 if let Some(b) = &self.bridge {
                     b.send(Request::Prepare);
+                }
+            }
+            MenuAction::CloseUncrashed => {
+                if let Some(b) = &self.bridge
+                    && matches!(self.mode, Mode::Ground)
+                {
+                    tracing::info!("Uncrashed closed from the menu");
+                    b.send(Request::Shutdown);
+                    self.menu.message = Some("Uncrashed closed".into());
                 }
             }
             MenuAction::Assign => {

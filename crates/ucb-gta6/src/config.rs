@@ -53,6 +53,14 @@ pub struct Settings {
     /// Drone sound volume (0..1), taken from Uncrashed at the first flight.
     #[serde(default)]
     pub drone_volume: Option<f32>,
+    /// Minutes without FPV mode after which Uncrashed, left running, is closed (`None`, the
+    /// default: never).
+    #[serde(default)]
+    pub close_after_min: Option<u32>,
+    /// Uncrashed launched as soon as the game is loaded, ready for the first flight (off by
+    /// default: it then runs beside GTA the whole session).
+    #[serde(default)]
+    pub launch_with_game: bool,
 }
 
 /// 2: rates read from Uncrashed's current saves (`%APPDATA%\Uncrashed\<SteamID>`).
@@ -126,6 +134,8 @@ impl Default for Settings {
             infinite_battery: None,
             cam_angle_deg: None,
             drone_volume: None,
+            close_after_min: None,
+            launch_with_game: false,
         }
     }
 }
