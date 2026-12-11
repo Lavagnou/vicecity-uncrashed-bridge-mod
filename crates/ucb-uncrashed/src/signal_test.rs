@@ -15,73 +15,119 @@ use std::path::PathBuf;
 use crate::ue::call::Call;
 use crate::ue::{UObjectPtr, Ue, mem};
 
-/// Unpaused time with the same drone before the phases (placed, loaded, settled), then one
-/// phase every `PHASE_MS`.
+/// Unpaused time with the same drone before the phases (placed, loaded, settled).
 const START_MS: u64 = 12_000;
-const PHASE_MS: u64 = 4000;
 /// Into a phase: time for the effect to settle before the captures.
 const SETTLE_MS: u64 = 1500;
-/// Consecutive frames saved per phase (the analog noise moves from frame to frame).
+/// Frames saved in a phase that is not a sequence.
 pub const FRAMES: u32 = 6;
 /// `FPostProcessSettings::WeightedBlendables` (UE 4.27): array of `{ weight, object }`.
 const PP_BLENDABLES: usize = 0x550;
 /// The lens, among the camera's effects.
 const LENS_MATERIAL: &str = "PPM_LensWarp";
+/// Uncrashed's video systems (`VideoSignalType`).
+const ANALOG: u8 = 0;
+const DIGITAL: u8 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
+    /// The world drawn again: time for the auto exposure to settle.
+    Settle,
     /// Every effect of the camera off: the image as rendered.
     Clean,
-    /// The player's video system, as set.
-    AsSet,
-    /// The same without the lens.
-    AsSetNoLens,
-    /// The other video system.
-    Other,
-    /// The same without the lens.
-    OtherNoLens,
-    /// Every effect off again: the reference at the end.
+    /// Analog without the lens: every frame (the noise and the scratches come and go).
+    AnalogSequence,
+    /// Every effect off again.
+    CleanMid,
+    /// Analog with the lens: which comes first.
+    AnalogLens,
+    /// Digital without the lens: every frame.
+    DigitalSequence,
+    /// Every effect off again: the last reference.
     CleanEnd,
     /// Everything restored.
     Done,
 }
+
+/// The phases and their lengths, in order.
+pub const PHASES: [(Phase, u64); 7] = [
+    (Phase::Settle, 8000),
+    (Phase::Clean, 3000),
+    (Phase::AnalogSequence, SETTLE_MS + 8000 + 500),
+    (Phase::CleanMid, 3000),
+    (Phase::AnalogLens, 3000),
+    (Phase::DigitalSequence, SETTLE_MS + 3000 + 500),
+    (Phase::CleanEnd, 3000),
+];
 
 impl Phase {
     /// Its name in the files and the log.
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
+            Phase::Settle => "settle",
             Phase::Clean => "clean",
-            Phase::AsSet => "as-set",
-            Phase::AsSetNoLens => "as-set-no-lens",
-            Phase::Other => "other",
-            Phase::OtherNoLens => "other-no-lens",
+            Phase::AnalogSequence => "analog",
+            Phase::CleanMid => "clean-mid",
+            Phase::AnalogLens => "analog-lens",
+            Phase::DigitalSequence => "digital",
             Phase::CleanEnd => "clean-end",
             Phase::Done => "done",
         }
     }
 }
 
-/// The phase `since_ms` after the drone appeared, and the time spent in it.
+/// The phase `t_ms` after the phases began, and the time spent in it.
 #[must_use]
-pub fn phase_at(since_ms: u64) -> Option<(Phase, u64)> {
-    let t = since_ms.checked_sub(START_MS)?;
-    let phase = match t / PHASE_MS {
-        0 => Phase::Clean,
-        1 => Phase::AsSet,
-        2 => Phase::AsSetNoLens,
-        3 => Phase::Other,
-        4 => Phase::OtherNoLens,
-        5 => Phase::CleanEnd,
-        _ => Phase::Done,
-    };
-    Some((phase, t % PHASE_MS))
+pub fn phase_at(t_ms: u64) -> Option<(Phase, u64)> {
+    let mut start = 0;
+    for (phase, ms) in PHASES {
+        if t_ms < start + ms {
+            return Some((phase, t_ms - start));
+        }
+        start += ms;
+    }
+    Some((Phase::Done, t_ms - start))
 }
 
-/// Should the frame be captured now: `in_phase_ms` into its phase, `taken` frames of it saved?
+/// How long a sequence phase records (0: not a sequence).
 #[must_use]
-pub fn capture_now(phase: Phase, in_phase_ms: u64, taken: u32) -> bool {
-    phase != Phase::Done && in_phase_ms >= SETTLE_MS && taken < FRAMES
+pub fn sequence_ms(phase: Phase) -> u64 {
+    match phase {
+        Phase::AnalogSequence => 8000,
+        Phase::DigitalSequence => 3000,
+        _ => 0,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shot {
+    Nothing,
+    /// One frame of the phase.
+    Frame,
+    StartSequence,
+    StopSequence,
+}
+
+/// What to capture now: `in_phase_ms` into `phase`, `taken` frames or sequences of it so far,
+/// `recording` if its sequence runs.
+#[must_use]
+pub fn shot(phase: Phase, in_phase_ms: u64, taken: u32, recording: bool) -> Shot {
+    let seq = sequence_ms(phase);
+    match phase {
+        Phase::Settle | Phase::Done => Shot::Nothing,
+        _ if seq > 0 => {
+            if recording && in_phase_ms >= SETTLE_MS + seq {
+                Shot::StopSequence
+            } else if !recording && taken == 0 && in_phase_ms >= SETTLE_MS {
+                Shot::StartSequence
+            } else {
+                Shot::Nothing
+            }
+        }
+        _ if in_phase_ms >= SETTLE_MS && taken < FRAMES => Shot::Frame,
+        _ => Shot::Nothing,
+    }
 }
 
 /// Waiting for a steady flight: the same drone, Uncrashed not paused.
@@ -144,6 +190,7 @@ pub struct SignalTest {
     steady: Steady,
     current: Option<Phase>,
     taken: u32,
+    recording: bool,
     found: Option<Found>,
     world_was_off: bool,
 }
@@ -162,6 +209,7 @@ impl SignalTest {
             steady: Steady::default(),
             current: None,
             taken: 0,
+            recording: false,
             found: None,
             world_was_off: false,
         }
@@ -182,7 +230,10 @@ impl SignalTest {
                 return;
             }
         };
-        let (Some(pawn), Some((phase, in_phase))) = (pawn, phase_at(since)) else {
+        let Some(t) = since.checked_sub(START_MS) else {
+            return;
+        };
+        let (Some(pawn), Some((phase, in_phase))) = (pawn, phase_at(t)) else {
             return;
         };
         if self.found.is_none() {
@@ -209,6 +260,11 @@ impl SignalTest {
         }
         let Some(f) = self.found.as_ref() else { return };
         if self.current != Some(phase) {
+            if self.recording {
+                self.recording = false;
+                let n = crate::capture_probe::stop_sequence();
+                crate::log!("signal test: sequence stopped at the phase's end, {n} frames");
+            }
             apply(ue, pawn, f, phase);
             self.current = Some(phase);
             self.taken = 0;
@@ -226,10 +282,23 @@ impl SignalTest {
                 return;
             }
         }
-        if capture_now(phase, in_phase, self.taken) && !crate::capture_probe::pending() {
-            let name = format!("signal-{}-{}", phase.label(), self.taken);
-            crate::capture_probe::request_full(&name, dir);
-            self.taken += 1;
+        match shot(phase, in_phase, self.taken, self.recording) {
+            Shot::Frame if !crate::capture_probe::pending() => {
+                let name = format!("signal-{}-{}", phase.label(), self.taken);
+                crate::capture_probe::request_full(&name, dir);
+                self.taken += 1;
+            }
+            Shot::StartSequence => {
+                crate::capture_probe::start_sequence(phase.label(), dir);
+                self.recording = true;
+                self.taken = 1;
+            }
+            Shot::StopSequence => {
+                self.recording = false;
+                let n = crate::capture_probe::stop_sequence();
+                crate::log!("signal test: {} sequence, {n} frames", phase.label());
+            }
+            _ => {}
         }
     }
 }
@@ -285,15 +354,20 @@ fn set_weight(ue: &Ue, f: &Found, material: UObjectPtr, weight: f32) {
     }
 }
 
-/// Uncrashed's video system set to `value`, its camera refreshed as its options do.
+/// Uncrashed's video system set to `value`, its camera refreshed as its options do (nothing if
+/// it is already: a refresh may add its effect a second time).
 fn set_signal_type(ue: &Ue, pawn: UObjectPtr, f: &Found, value: u8) {
-    if let Some(o) = ue
+    let Some(o) = ue
         .class_of(f.controller)
         .and_then(|k| ue.property_offset(k, "VideoSignalType"))
-    {
-        // SAFETY: the controller's own byte property, on the game thread.
-        unsafe { ((f.controller.0 + o) as *mut u8).write(value) };
+    else {
+        return;
+    };
+    if mem::read::<u8>(f.controller.0 + o) == Some(value) {
+        return;
     }
+    // SAFETY: the controller's own byte property, on the game thread.
+    unsafe { ((f.controller.0 + o) as *mut u8).write(value) };
     if let Some(mut c) = ue
         .class_of(pawn)
         .and_then(|k| Call::new(ue, k, "Refresh Cam Video Mode"))
@@ -310,41 +384,35 @@ fn apply(ue: &Ue, pawn: UObjectPtr, f: &Found, phase: Phase) {
     let now = || blendables(ue, f.camera, f.camera_class).unwrap_or_default();
     let is_lens = |m: UObjectPtr| ue.name_of(m).as_deref() == Some(LENS_MATERIAL);
     let as_set = |m: UObjectPtr| f.blendables.iter().find(|(o, _)| *o == m).map(|(_, w)| *w);
+    // the effects the player had back to their weights (the lens on or off); one brought by
+    // the switch is left as the switch set it
+    let restore = |lens: bool| {
+        for (m, _) in now() {
+            if is_lens(m) && !lens {
+                set_weight(ue, f, m, 0.0);
+            } else if let Some(w) = as_set(m) {
+                set_weight(ue, f, m, w);
+            }
+        }
+    };
     match phase {
-        Phase::Clean | Phase::CleanEnd => {
+        Phase::Settle => {}
+        Phase::Clean | Phase::CleanMid | Phase::CleanEnd => {
             for (m, _) in now() {
                 set_weight(ue, f, m, 0.0);
             }
         }
-        Phase::AsSet => {
-            for (m, _) in now() {
-                if let Some(w) = as_set(m) {
-                    set_weight(ue, f, m, w);
-                }
-            }
+        Phase::AnalogSequence | Phase::AnalogLens => {
+            set_signal_type(ue, pawn, f, ANALOG);
+            restore(phase == Phase::AnalogLens);
         }
-        Phase::Other => {
-            set_signal_type(ue, pawn, f, u8::from(f.signal_type == 0));
-            for (m, _) in now() {
-                if is_lens(m) {
-                    set_weight(ue, f, m, as_set(m).unwrap_or(1.0));
-                }
-            }
-        }
-        Phase::AsSetNoLens | Phase::OtherNoLens => {
-            for (m, _) in now() {
-                if is_lens(m) {
-                    set_weight(ue, f, m, 0.0);
-                }
-            }
+        Phase::DigitalSequence => {
+            set_signal_type(ue, pawn, f, DIGITAL);
+            restore(false);
         }
         Phase::Done => {
             set_signal_type(ue, pawn, f, f.signal_type);
-            for (m, _) in now() {
-                if let Some(w) = as_set(m) {
-                    set_weight(ue, f, m, w);
-                }
-            }
+            restore(true);
         }
     }
 }
@@ -385,24 +453,53 @@ mod tests {
 
     #[test]
     fn phases_in_order_then_done() {
-        assert_eq!(phase_at(START_MS - 1), None);
-        let seq: Vec<_> = (0..8)
-            .map(|i| phase_at(START_MS + i * PHASE_MS + 10).map(|(p, _)| p))
-            .collect();
+        let mut t = 0;
+        let mut seq = Vec::new();
+        for (phase, ms) in PHASES {
+            assert_eq!(phase_at(t + 10), Some((phase, 10)), "{phase:?}");
+            seq.push(phase);
+            t += ms;
+        }
         assert_eq!(
             seq,
             [
-                Some(Phase::Clean),
-                Some(Phase::AsSet),
-                Some(Phase::AsSetNoLens),
-                Some(Phase::Other),
-                Some(Phase::OtherNoLens),
-                Some(Phase::CleanEnd),
-                Some(Phase::Done),
-                Some(Phase::Done),
+                Phase::Settle,
+                Phase::Clean,
+                Phase::AnalogSequence,
+                Phase::CleanMid,
+                Phase::AnalogLens,
+                Phase::DigitalSequence,
+                Phase::CleanEnd,
             ]
         );
-        assert_eq!(phase_at(START_MS + PHASE_MS + 250), Some((Phase::AsSet, 250)));
+        assert_eq!(phase_at(t), Some((Phase::Done, 0)));
+        assert_eq!(phase_at(t + 60_000).map(|(p, _)| p), Some(Phase::Done));
+    }
+
+    #[test]
+    fn frames_and_sequences_taken_once_settled() {
+        // a few frames of the references and of the analog with its lens
+        assert_eq!(shot(Phase::Clean, SETTLE_MS - 1, 0, false), Shot::Nothing);
+        assert_eq!(shot(Phase::Clean, SETTLE_MS, 0, false), Shot::Frame);
+        assert_eq!(shot(Phase::AnalogLens, SETTLE_MS, FRAMES - 1, false), Shot::Frame);
+        assert_eq!(shot(Phase::CleanEnd, SETTLE_MS, FRAMES, false), Shot::Nothing);
+        // every frame of the sequences, for their length
+        let analog = sequence_ms(Phase::AnalogSequence);
+        assert_eq!(analog, 8000);
+        assert_eq!(sequence_ms(Phase::DigitalSequence), 3000);
+        assert_eq!(
+            shot(Phase::AnalogSequence, SETTLE_MS, 0, false),
+            Shot::StartSequence
+        );
+        assert_eq!(shot(Phase::AnalogSequence, SETTLE_MS + 10, 1, true), Shot::Nothing);
+        assert_eq!(
+            shot(Phase::AnalogSequence, SETTLE_MS + analog, 1, true),
+            Shot::StopSequence
+        );
+        // stopped: not started again
+        assert_eq!(shot(Phase::AnalogSequence, SETTLE_MS + analog + 10, 1, false), Shot::Nothing);
+        assert_eq!(shot(Phase::Settle, SETTLE_MS, 0, false), Shot::Nothing);
+        assert_eq!(shot(Phase::Done, SETTLE_MS, 0, false), Shot::Nothing);
     }
 
     #[test]
@@ -427,12 +524,4 @@ mod tests {
         assert_eq!(w.since(None, true, 9700), Wait::NotYet);
     }
 
-    #[test]
-    fn frames_captured_once_settled_up_to_the_count() {
-        assert!(!capture_now(Phase::AsSet, SETTLE_MS - 1, 0), "settling");
-        assert!(capture_now(Phase::AsSet, SETTLE_MS, 0));
-        assert!(capture_now(Phase::Clean, PHASE_MS - 1, FRAMES - 1));
-        assert!(!capture_now(Phase::Clean, SETTLE_MS, FRAMES), "all taken");
-        assert!(!capture_now(Phase::Done, SETTLE_MS, 0), "nothing once done");
-    }
 }

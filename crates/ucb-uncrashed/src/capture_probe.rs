@@ -159,6 +159,7 @@ unsafe extern "system" fn present1(
 ) -> HRESULT {
     PRESENTS1.fetch_add(1, Ordering::Relaxed);
     take_wanted(this);
+    take_sequence(this);
     if SKIP.load(Ordering::Relaxed) {
         return HRESULT(0);
     }
@@ -225,6 +226,184 @@ pub fn pending() -> bool {
     WANTED.lock().is_ok_and(|w| w.is_some())
 }
 
+/// A frame as presented, its rows as mapped.
+struct Frame {
+    index: u32,
+    ms: u64,
+    w: usize,
+    h: usize,
+    pitch: usize,
+    format: DXGI_FORMAT,
+    data: Vec<u8>,
+}
+
+/// The sequence being recorded: every presented frame, written by a thread of its own.
+struct Sequence {
+    next: u32,
+    tx: std::sync::mpsc::SyncSender<Frame>,
+}
+
+static SEQUENCE: Mutex<Option<Sequence>> = Mutex::new(None);
+
+thread_local! {
+    /// The CPU-readable copy of the presented image, kept between frames of a sequence.
+    static STAGING: std::cell::RefCell<Option<(ID3D11Texture2D, D3D11_TEXTURE2D_DESC)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Records every presented frame from now on, full size, as `ucb-seq-<name>-NNNN.bmp` with
+/// their times in `ucb-seq-<name>.csv` (frame, ms). The game waits for the disk if needed:
+/// no frame is skipped.
+pub fn start_sequence(name: &str, dir: PathBuf) {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Frame>(24);
+    let name = name.to_owned();
+    let spawned = std::thread::Builder::new()
+        .name("ucb-sequence".into())
+        .spawn(move || {
+            let mut times = String::from("frame,ms\n");
+            let mut written = 0u32;
+            for f in rx {
+                let bgr = bgr_bottom_up(&f.data, f.w, f.h, f.pitch, f.format);
+                let path = dir.join(format!("ucb-seq-{name}-{:04}.bmp", f.index));
+                match write_bmp(&path, f.w, f.h, &bgr) {
+                    Ok(()) => written += 1,
+                    Err(e) => report(format!("sequence {name}: {e}")),
+                }
+                times.push_str(&format!("{},{}\n", f.index, f.ms));
+            }
+            let _ = std::fs::write(dir.join(format!("ucb-seq-{name}.csv")), times);
+            report(format!("sequence {name}: {written} frames written"));
+        });
+    match spawned {
+        Ok(_) => {
+            if let Ok(mut s) = SEQUENCE.lock() {
+                *s = Some(Sequence { next: 0, tx });
+            }
+        }
+        Err(e) => report(format!("sequence: no writer thread ({e})")),
+    }
+}
+
+/// Stops the sequence; returns the frames taken (the writer finishes on its own).
+pub fn stop_sequence() -> u32 {
+    SEQUENCE
+        .lock()
+        .ok()
+        .and_then(|mut s| s.take())
+        .map_or(0, |s| s.next)
+}
+
+/// The next frame of the sequence, if one is recorded, from the chain `this`.
+fn take_sequence(this: *mut c_void) {
+    let Some((index, tx)) = SEQUENCE.lock().ok().and_then(|mut s| {
+        let s = s.as_mut()?;
+        s.next += 1;
+        Some((s.next - 1, s.tx.clone()))
+    }) else {
+        return;
+    };
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: `this` is the chain being presented, on its presenting thread.
+        unsafe { read_frame(this, index) }
+    }));
+    match r {
+        Ok(Ok(f)) => {
+            let _ = tx.send(f);
+        }
+        Ok(Err(e)) => report(format!("sequence frame {index}: {e}")),
+        Err(_) => report(format!("sequence frame {index}: panic")),
+    }
+}
+
+/// # Safety
+/// `this` is a live swap chain, called from its presenting thread.
+unsafe fn read_frame(this: *mut c_void, index: u32) -> Result<Frame, String> {
+    // SAFETY: caller's contract; D3D11 calls on the chain's own device and immediate context.
+    unsafe {
+        let chain = IDXGISwapChain::from_raw_borrowed(&this).ok_or("no chain")?;
+        let tex: ID3D11Texture2D = chain.GetBuffer(0).map_err(|e| format!("GetBuffer: {e}"))?;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        tex.GetDesc(&mut desc);
+        let device = tex.GetDevice().map_err(|e| format!("GetDevice: {e}"))?;
+        let ctx = device
+            .GetImmediateContext()
+            .map_err(|e| format!("context: {e}"))?;
+        let staging = STAGING.with(|cell| -> Result<ID3D11Texture2D, String> {
+            let mut cell = cell.borrow_mut();
+            if let Some((t, d)) = cell.as_ref()
+                && d.Width == desc.Width
+                && d.Height == desc.Height
+                && d.Format == desc.Format
+            {
+                return Ok(t.clone());
+            }
+            let sd = D3D11_TEXTURE2D_DESC {
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+                MipLevels: 1,
+                ArraySize: 1,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                ..desc
+            };
+            let mut t = None;
+            device
+                .CreateTexture2D(&sd, None, Some(&mut t))
+                .map_err(|e| format!("staging: {e}"))?;
+            let t = t.ok_or("no staging texture")?;
+            *cell = Some((t.clone(), desc));
+            Ok(t)
+        })?;
+        ctx.CopyResource(&staging, &tex);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        ctx.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+            .map_err(|e| format!("Map: {e}"))?;
+        let (w, h) = (desc.Width as usize, desc.Height as usize);
+        let pitch = mapped.RowPitch as usize;
+        let data = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * h).to_vec();
+        ctx.Unmap(&staging, 0);
+        Ok(Frame {
+            index,
+            ms: crate::now_ms(),
+            w,
+            h,
+            pitch,
+            format: desc.Format,
+            data,
+        })
+    }
+}
+
+/// A mapped frame (`pitch` bytes per row) as bottom-up BGR rows, unpadded, for a BMP.
+fn bgr_bottom_up(data: &[u8], w: usize, h: usize, pitch: usize, format: DXGI_FORMAT) -> Vec<u8> {
+    let mut out = Vec::with_capacity(w * h * 3);
+    for y in (0..h).rev() {
+        for x in 0..w {
+            let o = y * pitch + x * 4;
+            let Some(v) = data.get(o..o + 4) else {
+                out.extend([0, 0, 0]);
+                continue;
+            };
+            let bgr = match format {
+                DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => [v[0], v[1], v[2]],
+                DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => [v[2], v[1], v[0]],
+                DXGI_FORMAT_R10G10B10A2_UNORM => {
+                    let p = u32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+                    let c = |s: u32| ((p >> s & 0x3ff) >> 2) as u8;
+                    [c(20), c(10), c(0)]
+                }
+                _ => [0, 0, 0],
+            };
+            out.extend(bgr);
+        }
+    }
+    out
+}
+
 fn report(s: String) {
     if let Ok(mut r) = REPORT.lock() {
         r.push(s);
@@ -234,6 +413,7 @@ fn report(s: String) {
 unsafe extern "system" fn present(this: *mut c_void, sync: u32, flags: u32) -> HRESULT {
     PRESENTS.fetch_add(1, Ordering::Relaxed);
     take_wanted(this);
+    take_sequence(this);
     if SKIP.load(Ordering::Relaxed) {
         return HRESULT(0);
     }
@@ -504,6 +684,28 @@ use crate::osd_image::{hidden_window, patch};
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_turned_into_bottom_up_bgr_rows() {
+        // 2x2, rows padded to 12 bytes; R10G10B10A2: red 1023, green 512, blue 0 on the top left
+        let px = |r: u32, g: u32, b: u32| (r | g << 10 | b << 20 | 3 << 30).to_le_bytes();
+        let mut data = Vec::new();
+        data.extend(px(1023, 512, 0));
+        data.extend(px(0, 0, 1023));
+        data.extend([0u8; 4]);
+        data.extend(px(0, 1023, 0));
+        data.extend(px(4, 8, 12));
+        data.extend([0u8; 4]);
+        let bgr = bgr_bottom_up(&data, 2, 2, 12, DXGI_FORMAT_R10G10B10A2_UNORM);
+        // bottom row first, each pixel blue, green, red
+        assert_eq!(bgr, vec![0, 255, 0, 3, 2, 1, 0, 128, 255, 255, 0, 0]);
+        // B8G8R8A8: already in BMP order
+        let data = [1, 2, 3, 255, 4, 5, 6, 255];
+        assert_eq!(
+            bgr_bottom_up(&data, 2, 1, 8, DXGI_FORMAT_B8G8R8A8_UNORM),
+            vec![1, 2, 3, 4, 5, 6]
+        );
+    }
 
     /// The immediate context's table depends on how the device was created.
     #[test]
