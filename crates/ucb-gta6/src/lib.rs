@@ -8,6 +8,7 @@ pub mod boot;
 pub mod bridge;
 pub mod config;
 pub mod controls;
+pub mod dinput;
 pub mod flight;
 pub mod game;
 pub mod hook;

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Gamepads and radios, read through the joystick interface of larp's SDL
-//! (`bin\SDL3.dll`, already loaded by larp): only for the FPV mode toggle.
-//! The detours in `game/sdl_pads.rs` only touch the gamepad interface, the
-//! one larp reads for the game.
+//! Gamepads and radios, for the FPV mode toggle, the mod's flight controls and the menu.
+//! Through the joystick interface of the launcher's SDL when it has one (CNF builds of larp:
+//! `bin\SDL3.dll`, loaded a few seconds after startup); the detours in `game/sdl_pads.rs` only
+//! touch the gamepad interface, the one larp reads for the game. Without one (LarpCity reads its
+//! gamepads with XInput), the mod reads them itself: DirectInput (`dinput.rs`) and XInput.
 
 use std::collections::BTreeMap;
 use std::ffi::{CStr, c_char, c_int, c_void};
@@ -91,31 +92,59 @@ pub fn axis_unit(v: i16) -> f32 {
     (f32::from(v) / 32767.0).clamp(-1.0, 1.0)
 }
 
+/// Does the launcher come with an SDL (`SDL3.dll` next to its exe, or in `LARP_SDL_PATH`)?
+/// Then it loads it a few seconds after startup, and the devices are read through it.
+fn launcher_has_sdl() -> bool {
+    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS.get_or_init(|| {
+        let beside_exe = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|d| d.join("SDL3.dll")));
+        let named =
+            std::env::var_os("LARP_SDL_PATH").map(|d| std::path::PathBuf::from(d).join("SDL3.dll"));
+        let has = [beside_exe, named]
+            .into_iter()
+            .flatten()
+            .any(|p| p.is_file());
+        tracing::info!(
+            "gamepads and radios read through {}",
+            if has {
+                "the launcher's SDL"
+            } else {
+                "DirectInput and XInput (no SDL in the launcher)"
+            }
+        );
+        has
+    })
+}
+
 /// Joysticks opened once (SDL counts opens; larp keeps its own).
 struct Opened {
     api: Option<Api>,
-    tried: bool,
+    /// When SDL3 was last looked for (larp loads it seconds after the game starts).
+    tried_at: Option<std::time::Instant>,
     handles: BTreeMap<u32, usize>,
 }
 
 static OPENED: Mutex<Opened> = Mutex::new(Opened {
     api: None,
-    tried: false,
+    tried_at: None,
     handles: BTreeMap::new(),
 });
 
-/// The state of each joystick as seen by larp's SDL; SDL3 absent: none.
+/// The state of each joystick: as the launcher's SDL sees them (none until it is loaded), or
+/// read by the mod itself when the launcher has no SDL.
 #[must_use]
 pub fn snapshot() -> Vec<PadSnapshot> {
+    if !launcher_has_sdl() {
+        return crate::dinput::snapshot();
+    }
     let Ok(mut o) = OPENED.lock() else {
         return Vec::new();
     };
-    if !o.tried {
-        o.tried = true;
+    if o.api.is_none() && o.tried_at.is_none_or(|t| t.elapsed() >= SDL_RETRY) {
+        o.tried_at = Some(std::time::Instant::now());
         o.api = Api::from_loaded();
-        if o.api.is_none() {
-            tracing::info!("larp's SDL3 absent: gamepads and radios not read by the mod");
-        }
     }
     let Some(api) = o.api else { return Vec::new() };
     let mut out = Vec::new();
@@ -213,10 +242,14 @@ fn gamepad_api() -> Option<GamepadApi> {
 }
 
 /// Xbox and PlayStation gamepads (SDL's gamepad layout), read for the mod's menu even while
-/// they are cut off from the game. Radios are not gamepads for SDL: not listed.
+/// they are cut off from the game. Radios are not gamepads for SDL: not listed. Without an SDL
+/// in the launcher: the Xbox gamepads, through XInput.
 #[must_use]
 pub fn gamepads() -> Vec<crate::pad_nav::Gamepad> {
     use crate::pad_nav::{Gamepad, button};
+    if !launcher_has_sdl() {
+        return xinput_gamepads();
+    }
     let Ok(mut o) = GAMEPADS.lock() else {
         return Vec::new();
     };
@@ -264,6 +297,61 @@ pub fn gamepads() -> Vec<crate::pad_nav::Gamepad> {
     out
 }
 
+/// An XInput gamepad in SDL's gamepad layout (the menu's).
+#[must_use]
+pub fn from_xinput(
+    g: &windows_sys::Win32::UI::Input::XboxController::XINPUT_GAMEPAD,
+) -> crate::pad_nav::Gamepad {
+    use crate::pad_nav::{Gamepad, button};
+    use windows_sys::Win32::UI::Input::XboxController as x;
+    let mut p = Gamepad::default();
+    for (b, mask) in [
+        (button::SOUTH, x::XINPUT_GAMEPAD_A),
+        (button::EAST, x::XINPUT_GAMEPAD_B),
+        (button::LEFT_SHOULDER, x::XINPUT_GAMEPAD_LEFT_SHOULDER),
+        (button::RIGHT_SHOULDER, x::XINPUT_GAMEPAD_RIGHT_SHOULDER),
+        (button::DPAD_UP, x::XINPUT_GAMEPAD_DPAD_UP),
+        (button::DPAD_DOWN, x::XINPUT_GAMEPAD_DPAD_DOWN),
+        (button::DPAD_LEFT, x::XINPUT_GAMEPAD_DPAD_LEFT),
+        (button::DPAD_RIGHT, x::XINPUT_GAMEPAD_DPAD_RIGHT),
+    ] {
+        p.buttons[b] = g.wButtons & mask != 0;
+    }
+    // SDL's y grows downwards, XInput's upwards
+    p.left = [axis_unit(g.sThumbLX), -axis_unit(g.sThumbLY)];
+    p
+}
+
+/// The Xbox gamepads plugged in, through XInput (the mod's own calls pass the detour of
+/// `game/xinput.rs` untouched).
+fn xinput_gamepads() -> Vec<crate::pad_nav::Gamepad> {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows_sys::Win32::UI::Input::XboxController::XINPUT_STATE;
+    type GetState = unsafe extern "system" fn(u32, *mut XINPUT_STATE) -> u32;
+    static GET: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let get = GET.get_or_init(|| {
+        // SAFETY: zero-terminated names; the module stays loaded.
+        unsafe {
+            let m = LoadLibraryW(wide("xinput1_4.dll").as_ptr());
+            if m.is_null() {
+                return None;
+            }
+            GetProcAddress(m, c"XInputGetState".as_ptr().cast()).map(|f| f as usize)
+        }
+    });
+    let Some(get) = *get else { return Vec::new() };
+    // SAFETY: `XInputGetState`'s signature.
+    let get: GetState = unsafe { std::mem::transmute(get) };
+    (0..4)
+        .filter_map(|slot| {
+            // SAFETY: a zeroed state for XInput to fill.
+            let mut s: XINPUT_STATE = unsafe { std::mem::zeroed() };
+            // SAFETY: valid slot and state.
+            (unsafe { get(slot, &mut s) } == 0).then(|| from_xinput(&s.Gamepad))
+        })
+        .collect()
+}
+
 /// The keyboard keys held down (not mouse buttons), game window in the foreground.
 #[must_use]
 pub fn keys_down() -> Vec<u16> {
@@ -303,6 +391,28 @@ mod tests {
             Api::load(&dll).is_some(),
             "SDL3 joystick functions not found"
         );
+    }
+
+    #[test]
+    fn xinput_gamepad_in_the_menu_layout() {
+        use crate::pad_nav::button;
+        use windows_sys::Win32::UI::Input::XboxController as x;
+        let g = x::XINPUT_GAMEPAD {
+            wButtons: x::XINPUT_GAMEPAD_A
+                | x::XINPUT_GAMEPAD_DPAD_LEFT
+                | x::XINPUT_GAMEPAD_RIGHT_SHOULDER,
+            bLeftTrigger: 0,
+            bRightTrigger: 0,
+            sThumbLX: i16::MAX,
+            sThumbLY: i16::MAX,
+            sThumbRX: 0,
+            sThumbRY: 0,
+        };
+        let p = from_xinput(&g);
+        assert!(p.buttons[button::SOUTH] && p.buttons[button::DPAD_LEFT]);
+        assert!(p.buttons[button::RIGHT_SHOULDER] && !p.buttons[button::EAST]);
+        assert_eq!(p.left[0], 1.0);
+        assert_eq!(p.left[1], -1.0, "stick up: SDL's y negative");
     }
 
     #[test]

@@ -826,7 +826,10 @@ impl Session {
         if let Some(world) = self.world() {
             let volume = self.flight.value().map(|s| s.volume);
             if !crate::flight_settings::sync_drone_sound(&self.ue, world, p, volume) {
-                crate::log!("drone sound not {}", if p { "silenced" } else { "restored" });
+                crate::log!(
+                    "drone sound not {}",
+                    if p { "silenced" } else { "restored" }
+                );
             } else if self.sound_silenced != p {
                 crate::log!("drone sound {}", if p { "silenced" } else { "restored" });
             }
