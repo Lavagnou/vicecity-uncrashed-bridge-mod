@@ -507,7 +507,10 @@ mod tests {
             ("InitializeFromButton", "InButtonID", 3)
         );
         // a switch read as an axis
-        assert_eq!(b(-1, 5).initializer(), ("InitializeFromAxis", "InAxisID", 5));
+        assert_eq!(
+            b(-1, 5).initializer(),
+            ("InitializeFromAxis", "InAxisID", 5)
+        );
         // unbound: stays unbound
         assert_eq!(
             b(-1, -1).initializer(),

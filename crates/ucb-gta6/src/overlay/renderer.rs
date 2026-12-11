@@ -1768,6 +1768,7 @@ mod tests {
                                         infinite_battery: Some(false),
                                         cam_angle_deg: Some(25.0),
                                         volume: Some(0.6),
+                                        analog_video: Some(false),
                                     },
                                 },
                             );

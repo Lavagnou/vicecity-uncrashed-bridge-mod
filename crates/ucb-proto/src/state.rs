@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! State published by the bridge, status and header of the shared memory.
 
+use crate::command::VideoSystem;
 use crate::seqlock::SeqLock;
 use crate::{MAGIC, PROTO_VERSION};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -80,7 +81,8 @@ pub struct UncrashedSettings {
     infinite_battery: u8,
     /// Which values are known: bits [`KNOWN_DAMAGE`] etc.
     known: u8,
-    _pad: u8,
+    /// `VideoSignalType`: a [`VideoSystem`] value.
+    video: u8,
     cam_angle_deg: f32,
     volume: f32,
 }
@@ -89,6 +91,7 @@ const KNOWN_DAMAGE: u8 = 1;
 const KNOWN_BATTERY: u8 = 2;
 const KNOWN_ANGLE: u8 = 4;
 const KNOWN_VOLUME: u8 = 8;
+const KNOWN_VIDEO: u8 = 16;
 
 impl UncrashedSettings {
     #[must_use]
@@ -145,6 +148,19 @@ impl UncrashedSettings {
     #[must_use]
     pub fn volume(&self) -> Option<f32> {
         (self.known & KNOWN_VOLUME != 0).then_some(self.volume)
+    }
+
+    pub fn set_video(&mut self, v: VideoSystem) {
+        self.video = v as u8;
+        self.known |= KNOWN_VIDEO;
+    }
+
+    #[must_use]
+    pub fn video(&self) -> Option<VideoSystem> {
+        if self.known & KNOWN_VIDEO == 0 {
+            return None;
+        }
+        VideoSystem::from_u8(self.video)
     }
 }
 
@@ -229,11 +245,17 @@ mod uncrashed_settings_tests {
         assert_eq!(u.infinite_battery(), None);
         assert_eq!(u.cam_angle_deg(), None);
         assert_eq!(u.volume(), None);
+        assert_eq!(u.video(), None);
         let known = UncrashedSettings::known(2, false, 25.0, 0.6);
         assert_eq!(known.damage(), Some(2));
         assert_eq!(known.infinite_battery(), Some(false));
         assert_eq!(known.cam_angle_deg(), Some(25.0));
         assert_eq!(known.volume(), Some(0.6));
+        assert_eq!(known.video(), None);
+        let mut with_video = known;
+        with_video.set_video(VideoSystem::Analog);
+        assert_eq!(with_video.video(), Some(VideoSystem::Analog));
+        assert_eq!(with_video.damage(), Some(2));
     }
 }
 

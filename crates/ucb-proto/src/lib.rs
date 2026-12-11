@@ -15,7 +15,7 @@ pub mod track;
 
 pub use command::{
     Command, DAMAGE_LEVELS, DecodeError, DroneSource, EncodeError, FlightRates, FlightSettings,
-    RATES_TYPES, RawCommand, ShapeDesc, ShapeKind,
+    RATES_TYPES, RawCommand, ShapeDesc, ShapeKind, VideoSystem,
 };
 pub use geometry::{
     BodyMove, MAX_MESH_TRIANGLES, MAX_MOVES, MESH_POOL_LEN, MeshData, MeshError, MeshPool,
@@ -33,7 +33,7 @@ pub use track::{InputTrack, MAX_TRACK_ROWS, TrackError, TrackRow, row_at};
 
 /// "UCB1" in little-endian.
 pub const MAGIC: u32 = 0x3142_4355;
-pub const PROTO_VERSION: u32 = 11;
+pub const PROTO_VERSION: u32 = 12;
 /// Size of the shared region.
 pub const SHM_SIZE: usize = 32 << 20;
 
@@ -136,7 +136,7 @@ mod tests {
         let shared = unsafe { Shared::init(p) };
         assert_eq!(shared.header.magic, MAGIC);
         assert!(unsafe { Shared::attach(p) }.is_ok());
-        assert_eq!(PROTO_VERSION, 11, "the city epoch added in version 11");
+        assert_eq!(PROTO_VERSION, 12, "the video system added in version 12");
         unsafe { p.add(4).cast::<u32>().write(1) };
         assert_eq!(
             unsafe { Shared::attach(p) }.unwrap_err(),

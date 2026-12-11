@@ -732,6 +732,7 @@ impl ModState {
                 infinite_battery: u.infinite_battery().or(was.infinite_battery),
                 cam_angle_deg: u.cam_angle_deg().or(was.cam_angle_deg),
                 volume: u.volume().or(was.volume),
+                analog_video: analog(u.video()).or(was.analog_video),
             };
             let flight_known = flight_settings(&self.settings).is_some();
             let imported = import_once(&mut self.settings.fov_deg, fov)
@@ -739,7 +740,8 @@ impl ModState {
                 | import_once(&mut self.settings.damage, u.damage())
                 | import_once(&mut self.settings.infinite_battery, u.infinite_battery())
                 | import_once(&mut self.settings.cam_angle_deg, u.cam_angle_deg())
-                | import_once(&mut self.settings.drone_volume, u.volume());
+                | import_once(&mut self.settings.drone_volume, u.volume())
+                | import_once(&mut self.settings.analog_video, analog(u.video()));
             // the first time all are known: they go to Uncrashed
             if !flight_known && let Some(f) = flight_settings(&self.settings) {
                 bridge.send(Request::SetFlightSettings(f));
@@ -1179,7 +1181,18 @@ pub fn flight_settings(s: &config::Settings) -> Option<ucb_proto::FlightSettings
         infinite_battery: s.infinite_battery?,
         cam_angle_deg: s.cam_angle_deg?,
         volume: s.drone_volume?,
+        // digital (the image as rendered) until Uncrashed's is known
+        video: if s.analog_video == Some(true) {
+            ucb_proto::VideoSystem::Analog
+        } else {
+            ucb_proto::VideoSystem::Digital
+        },
     })
+}
+
+/// Uncrashed's video system, as the mod's setting (analog or not).
+fn analog(video: Option<ucb_proto::VideoSystem>) -> Option<bool> {
+    video.map(|v| v == ucb_proto::VideoSystem::Analog)
 }
 
 /// Sets `setting` from Uncrashed's `value` if it has none yet; returns whether it changed.
@@ -1257,7 +1270,14 @@ mod tests {
                 infinite_battery: true,
                 cam_angle_deg: 30.0,
                 volume: 0.5,
-            })
+                video: ucb_proto::VideoSystem::Digital,
+            }),
+            "digital until Uncrashed's video system is known"
+        );
+        s.analog_video = Some(true);
+        assert_eq!(
+            flight_settings(&s).map(|f| f.video),
+            Some(ucb_proto::VideoSystem::Analog)
         );
     }
 

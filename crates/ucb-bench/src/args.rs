@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use ucb_launch::process::{UNCRASHED_ARGS_VISIBLE, bridge_args, for_uncrashed};
 pub use ucb_proto::DroneSource;
 
-pub const USAGE: &str = "ucb-bench [--drone <build>|--current] [--preset <row>] [--flight <damage>,<battery>,<angle>,<volume>] [--seconds <n>] [--record <flight.csv>] \
+pub const USAGE: &str = "ucb-bench [--drone <build>|--current] [--preset <row>] [--flight <damage>,<battery>,<angle>,<volume>[,analog|digital]] [--seconds <n>] [--record <flight.csv>] \
 [--replay <flight.csv>] [--pause-test] [--rendered] [--fixed-fps <n>] [--capture <dir>] [--uncrashed-arg <arg>]... [--reload-after <s>] [--osd-image] [--city]";
 
 #[derive(Debug, PartialEq)]
@@ -55,13 +55,20 @@ impl Args {
     }
 }
 
-/// `damage,battery,angle,volume`: damage 0 (None) to 3 (High), battery 1 for infinite.
+/// `damage,battery,angle,volume[,analog|digital]`: damage 0 (None) to 3 (High), battery 1 for
+/// infinite, the video system digital unless given.
 fn flight(v: &str) -> Result<ucb_proto::FlightSettings, String> {
-    let bad =
-        || format!("--flight expects damage,battery,angle,volume (as 0,1,25,0.6), not \"{v}\"");
+    let bad = || {
+        format!(
+            "--flight expects damage,battery,angle,volume[,analog|digital] (as 0,1,25,0.6), not \"{v}\""
+        )
+    };
     let p: Vec<&str> = v.split(',').map(str::trim).collect();
-    let [d, b, angle, volume] = p.as_slice() else {
-        return Err(bad());
+    let (d, b, angle, volume, video) = match p.as_slice() {
+        [d, b, a, vol] => (d, b, a, vol, ucb_proto::VideoSystem::Digital),
+        [d, b, a, vol, "analog"] => (d, b, a, vol, ucb_proto::VideoSystem::Analog),
+        [d, b, a, vol, "digital"] => (d, b, a, vol, ucb_proto::VideoSystem::Digital),
+        _ => return Err(bad()),
     };
     let damage: u8 = d
         .parse()
@@ -78,6 +85,7 @@ fn flight(v: &str) -> Result<ucb_proto::FlightSettings, String> {
         infinite_battery,
         cam_angle_deg: angle.parse().map_err(|_| bad())?,
         volume: volume.parse().map_err(|_| bad())?,
+        video,
     })
 }
 
@@ -168,7 +176,7 @@ mod tests {
         assert!(read(&["--preset"]).is_err());
     }
 
-    /// `--flight damage,battery,angle,volume`: the mod's flight settings, sent to the bridge.
+    /// `--flight damage,battery,angle,volume[,video]`: the mod's flight settings, sent to the bridge.
     #[test]
     fn flight_settings_from_the_command_line() {
         let a = read(&["--flight", "0,1,40,0.2"]).unwrap();
@@ -179,10 +187,16 @@ mod tests {
                 infinite_battery: true,
                 cam_angle_deg: 40.0,
                 volume: 0.2,
+                video: ucb_proto::VideoSystem::Digital,
             })
         );
+        let analog = read(&["--flight", "0,1,40,0.2,analog"]).unwrap();
+        assert_eq!(
+            analog.flight.map(|f| f.video),
+            Some(ucb_proto::VideoSystem::Analog)
+        );
         assert_eq!(read(&[]).unwrap().flight, None);
-        for bad in ["4,0,25,1", "0,2,25,1", "0,0,25", "x,0,25,1"] {
+        for bad in ["4,0,25,1", "0,2,25,1", "0,0,25", "x,0,25,1", "0,0,25,1,vhs"] {
             assert!(read(&["--flight", bad]).is_err(), "{bad}");
         }
     }

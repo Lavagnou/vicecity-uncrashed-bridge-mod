@@ -53,6 +53,10 @@ pub struct Settings {
     /// Drone sound volume (0..1), taken from Uncrashed at the first flight.
     #[serde(default)]
     pub drone_volume: Option<f32>,
+    /// The camera's video system: analog (noise, colour bleed, glitches) or digital (the image
+    /// as rendered), taken from Uncrashed at the first flight.
+    #[serde(default)]
+    pub analog_video: Option<bool>,
     /// Minutes without FPV mode after which Uncrashed, left running, is closed (`None`, the
     /// default: never).
     #[serde(default)]
@@ -134,6 +138,7 @@ impl Default for Settings {
             infinite_battery: None,
             cam_angle_deg: None,
             drone_volume: None,
+            analog_video: None,
             close_after_min: None,
             launch_with_game: false,
         }

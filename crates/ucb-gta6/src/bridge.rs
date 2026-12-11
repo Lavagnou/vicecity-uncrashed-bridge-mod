@@ -1615,6 +1615,7 @@ mod tests {
             infinite_battery: false,
             cam_angle_deg: 25.0,
             volume: 0.6,
+            video: ucb_proto::VideoSystem::Digital,
         }
     }
 

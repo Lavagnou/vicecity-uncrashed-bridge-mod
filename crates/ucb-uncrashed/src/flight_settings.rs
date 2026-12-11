@@ -3,7 +3,7 @@
 //! battery, camera angle and drone volume. Uncrashed's own values are read once per controller,
 //! before the mod changes any; the mod's are then applied in memory, never saved.
 
-use ucb_proto::{FlightSettings, UncrashedSettings};
+use ucb_proto::{FlightSettings, UncrashedSettings, VideoSystem};
 
 use crate::rates::controller_of;
 use crate::ue::{UObjectPtr, Ue, mem};
@@ -181,6 +181,9 @@ pub fn read_uncrashed(ue: &Ue, pawn: UObjectPtr) -> UncrashedSettings {
         if let Some(simulated) = read_bool(ue, c, "SimulateBattery") {
             s.set_infinite_battery(!simulated);
         }
+        if let Some(v) = video_byte(ue, c).and_then(VideoSystem::from_u8) {
+            s.set_video(v);
+        }
     }
     let (angle, volume) = read_view(ue, pawn);
     if let Some(a) = angle {
@@ -219,8 +222,11 @@ pub fn apply(ue: &Ue, pawn: UObjectPtr, s: &FlightSettings, paused: bool) -> Vec
             if !write_bool(ue, c, "SimulateBattery", !s.infinite_battery) {
                 missing.push("battery");
             }
+            if !set_video(ue, pawn, c, s.video) {
+                missing.push("video system");
+            }
         }
-        None => missing.extend(["propeller damage", "battery"]),
+        None => missing.extend(["propeller damage", "battery", "video system"]),
     }
     if method(ue, pawn, "SetAndApplyCamAngle", |c| {
         c.set("AngleCamFPV", s.cam_angle_deg);
@@ -240,6 +246,45 @@ pub fn apply(ue: &Ue, pawn: UObjectPtr, s: &FlightSettings, paused: bool) -> Vec
         missing.push("volume");
     }
     missing
+}
+
+/// The controller's `VideoSignalType` byte (a [`VideoSystem`] value).
+fn video_byte(ue: &Ue, controller: UObjectPtr) -> Option<u8> {
+    let o = ue.property_offset(ue.class_of(controller)?, "VideoSignalType")?;
+    mem::read::<u8>(controller.0 + o)
+}
+
+/// The byte to write for `wanted` when the controller holds `current` (`None`: nothing to do;
+/// switching to the same system would add its camera effect a second time).
+#[must_use]
+pub fn video_switch(current: Option<u8>, wanted: VideoSystem) -> Option<u8> {
+    let current = current?;
+    (current != wanted as u8).then_some(wanted as u8)
+}
+
+/// Uncrashed's video system set to `v`, in memory, its camera refreshed as its options do: its
+/// own effect (seen on its OSD image) follows the mod's choice. Returns whether it could be read.
+pub(crate) fn set_video(ue: &Ue, pawn: UObjectPtr, controller: UObjectPtr, v: VideoSystem) -> bool {
+    let Some(o) = ue
+        .class_of(controller)
+        .and_then(|k| ue.property_offset(k, "VideoSignalType"))
+    else {
+        return false;
+    };
+    let Some(byte) = video_switch(mem::read::<u8>(controller.0 + o), v) else {
+        return true;
+    };
+    // SAFETY: the live controller's enum byte, in memory only.
+    unsafe { ((controller.0 + o) as *mut u8).write(byte) };
+    // no signal loss: the mod draws its own picture, Uncrashed's only shows on its OSD
+    if method(ue, pawn, "Refresh Cam Video Mode", |c| {
+        c.set("#EffectiveSignalLoss", 0u8);
+    })
+    .is_none()
+    {
+        crate::log!("video system set to {v:?}, the camera not refreshed");
+    }
+    true
 }
 
 /// The drone sound for a pause (`paused`) or a resume: silent, or back to the mod's `volume`
@@ -312,6 +357,7 @@ mod tests {
         );
         assert_eq!(effects_override(0.0, Some(0.131)), 0.0);
     }
+    use super::video_switch;
     use crate::rates::Wanted;
     use crate::ue::UObjectPtr;
     use ucb_proto::{FlightSettings, UncrashedSettings};
@@ -322,7 +368,21 @@ mod tests {
             infinite_battery: true,
             cam_angle_deg: 40.0,
             volume: 0.2,
+            video: ucb_proto::VideoSystem::Analog,
         }
+    }
+
+    /// Uncrashed's camera is switched (and its effects rebuilt) only when its video system
+    /// changes: a refresh with the same one would add its effect a second time.
+    #[test]
+    fn video_switched_only_when_it_changes() {
+        use ucb_proto::VideoSystem;
+        assert_eq!(video_switch(Some(1), VideoSystem::Analog), Some(0));
+        assert_eq!(video_switch(Some(0), VideoSystem::Digital), Some(1));
+        assert_eq!(video_switch(Some(0), VideoSystem::Analog), None);
+        assert_eq!(video_switch(Some(1), VideoSystem::Digital), None);
+        // unreadable: nothing written
+        assert_eq!(video_switch(None, VideoSystem::Analog), None);
     }
 
     #[test]

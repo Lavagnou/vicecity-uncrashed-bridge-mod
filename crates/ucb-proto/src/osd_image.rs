@@ -183,6 +183,6 @@ mod tests {
 
     #[test]
     fn layout_version() {
-        assert_eq!(crate::PROTO_VERSION, 11);
+        assert_eq!(crate::PROTO_VERSION, 12);
     }
 }

@@ -357,24 +357,8 @@ fn set_weight(ue: &Ue, f: &Found, material: UObjectPtr, weight: f32) {
 /// Uncrashed's video system set to `value`, its camera refreshed as its options do (nothing if
 /// it is already: a refresh may add its effect a second time).
 fn set_signal_type(ue: &Ue, pawn: UObjectPtr, f: &Found, value: u8) {
-    let Some(o) = ue
-        .class_of(f.controller)
-        .and_then(|k| ue.property_offset(k, "VideoSignalType"))
-    else {
-        return;
-    };
-    if mem::read::<u8>(f.controller.0 + o) == Some(value) {
-        return;
-    }
-    // SAFETY: the controller's own byte property, on the game thread.
-    unsafe { ((f.controller.0 + o) as *mut u8).write(value) };
-    if let Some(mut c) = ue
-        .class_of(pawn)
-        .and_then(|k| Call::new(ue, k, "Refresh Cam Video Mode"))
-    {
-        c.set("#EffectiveSignalLoss", 0u8);
-        // SAFETY: game thread; the drone's own function.
-        unsafe { c.invoke(pawn) };
+    if let Some(v) = ucb_proto::VideoSystem::from_u8(value) {
+        crate::flight_settings::set_video(ue, pawn, f.controller, v);
     }
 }
 
@@ -423,7 +407,11 @@ fn describe(ue: &Ue, f: &Found, out: &mut String) {
         .class_of(f.controller)
         .and_then(|k| ue.property_offset(k, "VideoSignalType"))
         .and_then(|o| mem::read::<u8>(f.controller.0 + o));
-    let _ = writeln!(out, "VideoSignalType = {signal:?} (as set: {})", f.signal_type);
+    let _ = writeln!(
+        out,
+        "VideoSignalType = {signal:?} (as set: {})",
+        f.signal_type
+    );
     for name in ["FieldOfView", "AspectRatio"] {
         let v = ue
             .property_offset(f.camera_class, name)
@@ -481,8 +469,14 @@ mod tests {
         // a few frames of the references and of the analog with its lens
         assert_eq!(shot(Phase::Clean, SETTLE_MS - 1, 0, false), Shot::Nothing);
         assert_eq!(shot(Phase::Clean, SETTLE_MS, 0, false), Shot::Frame);
-        assert_eq!(shot(Phase::AnalogLens, SETTLE_MS, FRAMES - 1, false), Shot::Frame);
-        assert_eq!(shot(Phase::CleanEnd, SETTLE_MS, FRAMES, false), Shot::Nothing);
+        assert_eq!(
+            shot(Phase::AnalogLens, SETTLE_MS, FRAMES - 1, false),
+            Shot::Frame
+        );
+        assert_eq!(
+            shot(Phase::CleanEnd, SETTLE_MS, FRAMES, false),
+            Shot::Nothing
+        );
         // every frame of the sequences, for their length
         let analog = sequence_ms(Phase::AnalogSequence);
         assert_eq!(analog, 8000);
@@ -491,13 +485,19 @@ mod tests {
             shot(Phase::AnalogSequence, SETTLE_MS, 0, false),
             Shot::StartSequence
         );
-        assert_eq!(shot(Phase::AnalogSequence, SETTLE_MS + 10, 1, true), Shot::Nothing);
+        assert_eq!(
+            shot(Phase::AnalogSequence, SETTLE_MS + 10, 1, true),
+            Shot::Nothing
+        );
         assert_eq!(
             shot(Phase::AnalogSequence, SETTLE_MS + analog, 1, true),
             Shot::StopSequence
         );
         // stopped: not started again
-        assert_eq!(shot(Phase::AnalogSequence, SETTLE_MS + analog + 10, 1, false), Shot::Nothing);
+        assert_eq!(
+            shot(Phase::AnalogSequence, SETTLE_MS + analog + 10, 1, false),
+            Shot::Nothing
+        );
         assert_eq!(shot(Phase::Settle, SETTLE_MS, 0, false), Shot::Nothing);
         assert_eq!(shot(Phase::Done, SETTLE_MS, 0, false), Shot::Nothing);
     }
@@ -523,5 +523,4 @@ mod tests {
         assert_eq!(w.since(Some(a), true, 9600), Wait::DroneChanged);
         assert_eq!(w.since(None, true, 9700), Wait::NotYet);
     }
-
 }

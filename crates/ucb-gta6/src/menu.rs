@@ -220,6 +220,8 @@ pub struct UncrashedView {
     pub cam_angle_deg: Option<f32>,
     /// Drone sound volume, 0..1.
     pub volume: Option<f32>,
+    /// The camera's video system is analog.
+    pub analog_video: Option<bool>,
 }
 
 pub struct MenuData<'a> {
@@ -1324,6 +1326,14 @@ fn fpv_view_rows(
         |v| format!("{v:.0}°"),
         actions,
     );
+    choice_setting(
+        ui,
+        "Video",
+        &mut r.analog_video,
+        view.analog_video,
+        &[(false, "Digital"), (true, "Analog")],
+        actions,
+    );
 }
 
 /// Warning colour (the launch with the game).
@@ -1608,6 +1618,7 @@ mod tests {
                         infinite_battery: Some(false),
                         cam_angle_deg: Some(25.0),
                         volume: Some(0.6),
+                        analog_video: Some(true),
                     },
                 },
             );
@@ -1792,6 +1803,30 @@ mod tests {
     }
 
     /// The flight settings: chosen in the menu, Uncrashed's taken back in one click.
+    /// The video system, in the FPV view card: the mod's own, or Uncrashed's.
+    #[test]
+    fn video_digital_or_analog() {
+        let ctx = egui::Context::default();
+        let mut m = MenuModel {
+            open: true,
+            tab: Tab::Settings,
+            ..MenuModel::default()
+        };
+        let mut r = Settings::default();
+        image_full(&ctx, &mut m, &mut r, vec![], &[], &[]);
+        let (shapes, _) = image_full(&ctx, &mut m, &mut r, vec![], &[], &[]);
+        assert!(text_rect(&shapes, "Video").is_some());
+        let digital = text_rect(&shapes, "Digital").unwrap().center();
+        let a = click_full(&ctx, &mut m, &mut r, digital, &[], &[]);
+        assert_eq!(r.analog_video, Some(false));
+        assert!(a.contains(&MenuAction::SaveSettings), "{a:?}");
+        let (shapes, _) = image_full(&ctx, &mut m, &mut r, vec![], &[], &[]);
+        let back = text_rect(&shapes, "Uncrashed: Analog").unwrap().center();
+        let a = click_full(&ctx, &mut m, &mut r, back, &[], &[]);
+        assert_eq!(r.analog_video, Some(true));
+        assert!(a.contains(&MenuAction::SaveSettings), "{a:?}");
+    }
+
     #[test]
     fn flight_card_takes_uncrashed_values_back() {
         let ctx = egui::Context::default();
@@ -1876,14 +1911,21 @@ mod tests {
         assert_eq!(r.close_after_min, None, "never closed by default");
         assert!(!r.launch_with_game, "not launched with the game by default");
         image_full(&ctx, &mut m, &mut r, vec![], &[], &[]);
-        let shapes = scrolled(&ctx, &mut m, &mut r, &[], &[]);
-        assert!(
+        // scrolled to the bottom (the scroll is animated: a few wheel turns)
+        let warned = |shapes: &[egui::epaint::ClippedShape]| {
             shapes.iter().any(|s| match &s.shape {
                 egui::Shape::Text(t) => t.galley.job.text.contains("Warning: Uncrashed then runs"),
                 _ => false,
-            }),
-            "the launch with the game is warned about"
-        );
+            })
+        };
+        let mut shapes = Vec::new();
+        for _ in 0..5 {
+            shapes = scrolled(&ctx, &mut m, &mut r, &[], &[]);
+            if warned(&shapes) {
+                break;
+            }
+        }
+        assert!(warned(&shapes), "the launch with the game is warned about");
         let p = text_rect(&shapes, "Close Uncrashed after")
             .unwrap()
             .center();

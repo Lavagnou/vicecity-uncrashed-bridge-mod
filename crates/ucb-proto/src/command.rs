@@ -43,6 +43,31 @@ pub struct FlightSettings {
     pub cam_angle_deg: f32,
     /// Volume of the drone's sound ("effects"), 0..1.
     pub volume: f32,
+    /// The camera's video system.
+    pub video: VideoSystem,
+}
+
+/// The camera's video system, Uncrashed's `VideoSignalType` values.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VideoSystem {
+    /// An analog video link: noise, colour bleed, glitches now and then.
+    Analog = 0,
+    /// A digital link: the image as rendered.
+    #[default]
+    Digital = 1,
+}
+
+impl VideoSystem {
+    /// From Uncrashed's value; `None` for any other.
+    #[must_use]
+    pub fn from_u8(v: u8) -> Option<VideoSystem> {
+        match v {
+            0 => Some(VideoSystem::Analog),
+            1 => Some(VideoSystem::Digital),
+            _ => None,
+        }
+    }
 }
 
 /// Number of propeller damage levels (`EDamageSensitivity`).
@@ -269,6 +294,7 @@ impl Command {
                 w.u32(u32::from(s.damage));
                 w.u32(u32::from(s.infinite_battery));
                 w.f32s(&[s.cam_angle_deg, s.volume]);
+                w.u32(u32::from(s.video as u8));
                 tag::SET_FLIGHT_SETTINGS
             }
             Command::DefineMesh { mesh, span } => {
@@ -409,11 +435,16 @@ impl Command {
                     _ => return Err(DecodeError::BadValue),
                 };
                 let [cam_angle_deg, volume] = r.f32s::<2>()?;
+                let video = u8::try_from(r.u32()?)
+                    .ok()
+                    .and_then(VideoSystem::from_u8)
+                    .ok_or(DecodeError::BadValue)?;
                 Command::SetFlightSettings(FlightSettings {
                     damage,
                     infinite_battery,
                     cam_angle_deg,
                     volume,
+                    video,
                 })
             }
             tag::SHUTDOWN => Command::Shutdown,
@@ -450,6 +481,7 @@ mod tests {
                 infinite_battery: true,
                 cam_angle_deg: 32.5,
                 volume: 0.6,
+                video: VideoSystem::Analog,
             }),
             Command::LoadDrone(DroneSource::Current),
             Command::LoadDrone(DroneSource::User("NeoH2HCustom".into())),
@@ -538,9 +570,25 @@ mod tests {
             infinite_battery: false,
             cam_angle_deg: 25.0,
             volume: 1.0,
+            video: VideoSystem::Digital,
         };
         let mut raw = Command::SetFlightSettings(s).encode().unwrap();
         raw.bytes[0] = DAMAGE_LEVELS;
+        assert_eq!(Command::decode(&raw).unwrap_err(), DecodeError::BadValue);
+    }
+
+    #[test]
+    fn video_system_beyond_digital_rejected() {
+        let s = FlightSettings {
+            damage: 0,
+            infinite_battery: false,
+            cam_angle_deg: 25.0,
+            volume: 1.0,
+            video: VideoSystem::Digital,
+        };
+        let mut raw = Command::SetFlightSettings(s).encode().unwrap();
+        // damage, battery, angle, volume, then the video system
+        raw.bytes[16] = 2;
         assert_eq!(Command::decode(&raw).unwrap_err(), DecodeError::BadValue);
     }
 
