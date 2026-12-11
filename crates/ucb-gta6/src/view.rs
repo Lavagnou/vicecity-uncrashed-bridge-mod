@@ -99,8 +99,16 @@ pub struct ScreenContent<'a> {
     pub time_s: f64,
     /// UI size chosen by the player (1 = normal).
     pub scale: f32,
-    /// Uncrashed's OSD while flying, under the rest.
-    pub hud: Option<ucb_proto::OsdTable>,
+    /// The signal screen's texts while FPV mode starts (its static is the renderer's).
+    pub signal: Option<SignalScreen>,
+}
+
+/// The signal screen: its strength (1: full, fading out as the signal locks) and the line
+/// saying what the start waits for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SignalScreen {
+    pub strength: f32,
+    pub status: String,
 }
 
 impl Default for ScreenContent<'_> {
@@ -111,7 +119,7 @@ impl Default for ScreenContent<'_> {
             events: Vec::new(),
             time_s: 0.0,
             scale: 1.0,
-            hud: None,
+            signal: None,
         }
     }
 }
@@ -133,8 +141,6 @@ pub fn pixels_per_point(size: [u32; 2]) -> f32 {
 /// `egui::Context`: one font, one atlas.
 pub struct OsdFrame {
     ctx: egui::Context,
-    fonts: crate::hud::HudFonts,
-    cache: Option<std::path::PathBuf>,
 }
 
 impl Default for OsdFrame {
@@ -154,11 +160,7 @@ impl OsdFrame {
     pub fn new() -> Self {
         let ctx = egui::Context::default();
         ctx.set_visuals(egui::Visuals::dark());
-        Self {
-            ctx,
-            fonts: crate::hud::HudFonts::default(),
-            cache: crate::hud::cache_dir(),
-        }
+        Self { ctx }
     }
 
     /// Draws `content` on a `size`-pixel screen and tessellates it into meshes.
@@ -179,16 +181,11 @@ impl OsdFrame {
             .or_default()
             .native_pixels_per_point = Some(ppp);
         let (notice, mut menu) = (content.notice, content.menu);
-        if let Some(t) = &content.hud {
-            self.fonts
-                .ensure(&self.ctx, &t.faces(), self.cache.as_deref());
-        }
-        let (hud, fonts, time_s) = (content.hud, &self.fonts, content.time_s);
+        let signal = content.signal;
         let out = self.ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
-            if let Some(t) = &hud {
-                let painter = ctx.layer_painter(egui::LayerId::background());
-                crate::hud::draw(&painter, fonts, t, screen, time_s);
+            if let Some(s) = &signal {
+                draw_signal(&ctx, screen, s);
             }
             if let Some(text) = notice {
                 draw_notice(&ctx, screen, text);
@@ -227,6 +224,48 @@ fn draw_notice(ctx: &egui::Context, screen: egui::Rect, text: &str) {
     painter.galley(at, galley, egui::Color32::WHITE);
 }
 
+/// Below this static, the signal screen's texts are gone.
+const SIGNAL_TEXT_FROM: f32 = 0.35;
+
+/// The signal screen's texts, in the middle of the static: the title, and what the start waits
+/// for under it.
+fn draw_signal(ctx: &egui::Context, screen: egui::Rect, s: &SignalScreen) {
+    let alpha = ((s.strength - SIGNAL_TEXT_FROM) / (1.0 - SIGNAL_TEXT_FROM)).clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return;
+    }
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Background,
+        egui::Id::new("ucb-signal"),
+    ));
+    let white = egui::Color32::from_white_alpha((alpha * 255.0) as u8);
+    let grey = egui::Color32::from_gray(200).gamma_multiply(alpha);
+    let title = painter.layout_no_wrap(
+        "SEARCHING FOR VIDEO SIGNAL".to_owned(),
+        egui::FontId::monospace(26.0),
+        white,
+    );
+    let status = painter.layout_no_wrap(s.status.clone(), egui::FontId::monospace(15.0), grey);
+    let gap = 12.0;
+    let height = title.size().y + gap + status.size().y;
+    let top = screen.center().y - height / 2.0;
+    let title_at = egui::pos2(screen.center().x - title.size().x / 2.0, top);
+    let status_at = egui::pos2(
+        screen.center().x - status.size().x / 2.0,
+        top + title.size().y + gap,
+    );
+    let back = egui::Rect::from_min_size(title_at, title.size())
+        .union(egui::Rect::from_min_size(status_at, status.size()))
+        .expand2(egui::vec2(22.0, 14.0));
+    painter.rect_filled(
+        back,
+        2.0,
+        egui::Color32::from_black_alpha((alpha * 200.0) as u8),
+    );
+    painter.galley(title_at, title, white);
+    painter.galley(status_at, status, grey);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,31 +292,32 @@ mod tests {
         textures.clear();
     }
 
-    #[test]
-    fn uncrashed_osd_drawn() {
-        let mut screen = OsdFrame::new();
-        let mut table = ucb_proto::OsdTable::default();
-        let mut text = ucb_proto::OsdItem::new(ucb_proto::OsdKind::Text, [0.8, 0.1, 0.95, 0.15]);
-        text.set_text("ACRO");
-        text.size = 0.04;
-        table.push(text);
-        let out = screen.draw(
-            [1920, 1080],
-            ScreenContent {
-                hud: Some(table),
-                ..ScreenContent::default()
-            },
-        );
-        let vertices: usize = out
-            .primitives
+    fn vertices(out: &OsdOutput) -> usize {
+        out.primitives
             .iter()
             .map(|p| match &p.primitive {
                 egui::epaint::Primitive::Mesh(m) => m.vertices.len(),
                 egui::epaint::Primitive::Callback(_) => 0,
             })
-            .sum();
-        assert!(vertices >= 16, "four letters: {vertices} vertices");
-        let mut textures = out.textures;
+            .sum()
+    }
+
+    /// The signal screen's title and status, fading out with its static.
+    #[test]
+    fn signal_screen_texts_fade_with_the_static() {
+        let mut screen = OsdFrame::new();
+        let signal = |strength| ScreenContent {
+            signal: Some(SignalScreen {
+                strength,
+                status: "Placing the drone…".into(),
+            }),
+            ..ScreenContent::default()
+        };
+        let full = screen.draw([1920, 1080], signal(1.0));
+        assert!(vertices(&full) > 100, "{} vertices", vertices(&full));
+        let gone = screen.draw([1920, 1080], signal(0.1));
+        assert_eq!(vertices(&gone), 0, "texts gone before the static");
+        let mut textures = full.textures;
         textures.clear();
     }
 

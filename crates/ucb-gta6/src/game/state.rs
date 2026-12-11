@@ -93,7 +93,8 @@ pub struct ModState {
     system_pause: crate::game::pause::SystemPause,
     /// The system flag's value on the last flight frame.
     last_sys: Option<u8>,
-    hud_gate: HudGate,
+    /// The signal screen while FPV mode starts.
+    acquire: crate::signal::Acquire,
     /// The game's own moves of the character beyond the hold radius, watched.
     move_guard: crate::game::game_move::MoveGuard,
     /// Uncrashed closed after the minutes without FPV mode the player set.
@@ -137,7 +138,7 @@ impl ModState {
             last_frame: None,
             system_pause: crate::game::pause::SystemPause::default(),
             last_sys: None,
-            hud_gate: HudGate::default(),
+            acquire: crate::signal::Acquire::default(),
             move_guard: crate::game::game_move::MoveGuard::default(),
             idle_close: crate::lifecycle::IdleClose::default(),
             launch_with_game: crate::lifecycle::LaunchWithGame::default(),
@@ -334,7 +335,7 @@ impl ModState {
         pressed
     }
 
-    /// The game's keyboard and mouse, depending on the menu and the flight.
+    /// The game's keyboard and mouse, depending on the menu and FPV mode.
     fn sync_gate(&mut self) {
         let open = self.menu.open;
         if open != input_gate::is_open() {
@@ -342,7 +343,8 @@ impl ModState {
             wndproc::notify(open);
             tracing::info!("F11 menu {}", if open { "opened" } else { "closed" });
         }
-        let flying = matches!(self.mode, Mode::Flying(_));
+        // from the request on: behind the signal screen the character stays still
+        let flying = !matches!(self.mode, Mode::Ground);
         // the gamepad button that closed the menu, still down, must not reach the game as a press
         if !self.pad_nav.held(Nav::Back) {
             self.pad_closing = false;
@@ -876,21 +878,24 @@ impl ModState {
             self.load_drones();
             self.load_official();
         }
-        let text = waiting.or(self.notice.as_ref().map(|(t, _)| t.as_str()));
-        // Uncrashed's OSD while flying, menu closed
-        let flying_view = matches!(self.mode, Mode::Flying(_)) && !self.menu.open;
-        let live = crate::overlay::osd_image::is_live();
         let in_flight = matches!(self.mode, Mode::Flying(_));
-        let allowed = self
-            .hud_gate
-            .allows(in_flight, live, std::time::Instant::now());
-        let hud = mod_hud(
-            flying_view && allowed,
-            live,
-            self.bridge.as_ref().and_then(Bridge::osd),
-        );
+        let progress = crate::signal::Progress {
+            wanted: !matches!(self.mode, Mode::Ground),
+            flying: in_flight,
+            holding: self.bridge.as_ref().is_some_and(Bridge::holding),
+            image_live: crate::overlay::osd_image::is_live(),
+        };
+        let signal = self
+            .acquire
+            .update(progress, Instant::now())
+            .map(|strength| view::SignalScreen {
+                strength,
+                status: crate::signal::status(progress, waiting),
+            });
+        // the waiting message is the signal screen's status line
+        let text = self.notice.as_ref().map(|(t, _)| t.as_str());
         // in flight a frame is always published: the lens and Uncrashed's own OSD image go on it
-        if text.is_none() && !self.menu.open && hud.is_none() && !flying_view {
+        if text.is_none() && !self.menu.open && signal.is_none() && !in_flight {
             if overlay::current().is_some() {
                 overlay::publish(None, egui::TexturesDelta::default());
             }
@@ -947,7 +952,7 @@ impl ModState {
                 },
                 time_s: self.clock.elapsed().as_secs_f64(),
                 scale,
-                hud,
+                signal: signal.clone(),
             },
         );
         overlay::publish(
@@ -963,6 +968,7 @@ impl ModState {
                 screen: out.screen,
                 analog: matches!(self.mode, Mode::Flying(_))
                     && self.settings.analog_video == Some(true),
+                signal: signal.map(|s| s.strength),
             }),
             out.textures,
         );
@@ -1135,39 +1141,6 @@ pub fn guarded(state: &mut Option<ModState>, work: impl FnOnce(&mut ModState)) {
 }
 
 /// The lens pass: Uncrashed's lens at the strength the player set, while flying only.
-/// The OSD the mod rebuilds from Uncrashed's widgets: in flight, menu closed, and only while
-/// Uncrashed's own image is not drawn.
-fn mod_hud(
-    flying_view: bool,
-    image_live: bool,
-    table: Option<ucb_proto::OsdTable>,
-) -> Option<ucb_proto::OsdTable> {
-    table.filter(|_| flying_view && !image_live)
-}
-
-/// How long (ms) after the takeoff the mod's OSD waits for Uncrashed's image before standing in.
-pub const HUD_GRACE_MS: u64 = 3000;
-
-/// Whether the mod's OSD may stand in for Uncrashed's image: once the image was drawn this
-/// flight, or [`HUD_GRACE_MS`] after the takeoff without it.
-#[derive(Default)]
-struct HudGate {
-    takeoff: Option<std::time::Instant>,
-    seen: bool,
-}
-
-impl HudGate {
-    fn allows(&mut self, in_flight: bool, live: bool, now: std::time::Instant) -> bool {
-        if !in_flight {
-            *self = HudGate::default();
-            return false;
-        }
-        let takeoff = *self.takeoff.get_or_insert(now);
-        self.seen |= live;
-        self.seen || now.duration_since(takeoff).as_millis() >= u128::from(HUD_GRACE_MS)
-    }
-}
-
 /// The strength to draw: the mod's setting, else Uncrashed's (1, its look measured on its own
 /// image, when it does not set it).
 #[must_use]
@@ -1287,43 +1260,6 @@ mod tests {
     fn the_mods_field_of_view_flies() {
         assert_eq!(fov_for(Some(100.0), 135.0), 100.0);
         assert_eq!(fov_for(None, 135.0), 135.0);
-    }
-
-    /// While Uncrashed's own image is drawn, the mod's rebuilt OSD is not (no double OSD).
-    #[test]
-    fn rebuilt_osd_only_without_the_image() {
-        let t = ucb_proto::OsdTable::default();
-        assert!(mod_hud(true, false, Some(t)).is_some());
-        assert!(mod_hud(true, true, Some(t)).is_none());
-        assert!(
-            mod_hud(false, false, Some(t)).is_none(),
-            "menu open or not flying"
-        );
-    }
-
-    /// At takeoff the mod's OSD waits for Uncrashed's first image (it flashed for a few frames
-    /// before it); it stands in only if the image has not come after a while.
-    #[test]
-    fn rebuilt_osd_waits_for_the_image_at_takeoff() {
-        let t0 = std::time::Instant::now();
-        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
-        let mut g = HudGate::default();
-        assert!(!g.allows(true, false, at(0)), "takeoff");
-        assert!(!g.allows(true, false, at(HUD_GRACE_MS - 1)));
-        assert!(
-            g.allows(true, false, at(HUD_GRACE_MS)),
-            "no image after a while"
-        );
-        let mut g = HudGate::default();
-        assert!(!g.allows(true, false, at(0)));
-        // the image is drawn (`mod_hud` then hides the mod's OSD)
-        g.allows(true, true, at(300));
-        assert!(
-            g.allows(true, false, at(400)),
-            "image seen, then gone: stands in"
-        );
-        assert!(!g.allows(false, false, at(500)), "landed");
-        assert!(!g.allows(true, false, at(600)), "next takeoff waits again");
     }
 
     /// The strength unknown (official drone): the last one read, else Uncrashed's look (1).

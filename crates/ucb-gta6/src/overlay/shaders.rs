@@ -4,10 +4,12 @@
 
 use std::ffi::c_void;
 
-/// The Uncrashed lens (`shaders/lens.hlsl`) and the analog look (`shaders/analog.hlsl`), one pass.
+/// The Uncrashed lens (`shaders/lens.hlsl`) and the analog look (`shaders/analog.hlsl`), one pass;
+/// the signal screen's static (`shaders/signal.hlsl`, entry point `ps_signal`), another.
 pub const LENS: &str = concat!(
     include_str!("../../shaders/lens.hlsl"),
-    include_str!("../../shaders/analog.hlsl")
+    include_str!("../../shaders/analog.hlsl"),
+    include_str!("../../shaders/signal.hlsl")
 );
 /// The egui meshes of the OSD (`shaders/osd.hlsl`).
 pub const OSD: &str = include_str!("../../shaders/osd.hlsl");
@@ -123,6 +125,7 @@ pub struct Shaders {
     pub osd_ps: Bytecode,
     pub image_vs: Bytecode,
     pub image_ps: Bytecode,
+    pub signal_ps: Bytecode,
 }
 
 pub fn compile_all() -> Result<Shaders, String> {
@@ -133,6 +136,7 @@ pub fn compile_all() -> Result<Shaders, String> {
         osd_ps: compile(OSD, c"osd.hlsl", c"ps_main", c"ps_5_0")?,
         image_vs: compile(IMAGE, c"image.hlsl", c"vs_main", c"vs_5_0")?,
         image_ps: compile(IMAGE, c"image.hlsl", c"ps_main", c"ps_5_0")?,
+        signal_ps: compile(LENS, c"signal.hlsl", c"ps_signal", c"ps_5_0")?,
     })
 }
 
@@ -150,6 +154,7 @@ mod tests {
             &shaders.osd_ps,
             &shaders.image_vs,
             &shaders.image_ps,
+            &shaders.signal_ps,
         ] {
             // "DXBC" header of a compiled shader
             assert_eq!(&code.0[..4], b"DXBC");

@@ -19,6 +19,9 @@ pub struct OverlayFrame {
     pub flight: bool,
     /// The analog video look over the picture (under the OSD).
     pub analog: bool,
+    /// The signal screen's static over the picture and Uncrashed's OSD (1: covered), under
+    /// the mod's texts and menu.
+    pub signal: Option<f32>,
 }
 
 static FRAME: Mutex<Option<Arc<OverlayFrame>>> = Mutex::new(None);

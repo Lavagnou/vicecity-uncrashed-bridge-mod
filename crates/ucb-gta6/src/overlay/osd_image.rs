@@ -26,9 +26,6 @@ static LINK: Mutex<Option<Link>> = Mutex::new(None);
 static LIVE: AtomicBool = AtomicBool::new(false);
 /// LUID of the adapter GTA presents on (0: not known yet).
 static GTA_LUID: AtomicU64 = AtomicU64::new(0);
-/// Beyond this without a new frame, Uncrashed's image is dropped for the mod's OSD. Uncrashed
-/// stalls up to about 900 ms while it loads the drone after takeoff.
-pub const STALE_MS: u64 = 1500;
 
 /// The bridge's ring is to be drawn from now on.
 ///
@@ -63,29 +60,30 @@ pub fn gta_luid() -> Option<u64> {
     Some(GTA_LUID.load(Ordering::Relaxed)).filter(|l| *l != 0)
 }
 
-/// Whether Uncrashed's image is still coming: a new frame within [`STALE_MS`]. Reset when a
-/// flight starts: a frame already published then (Uncrashed paused before the takeoff, its last
-/// copy maybe of its level with the world still drawn) is not shown.
+/// Whether Uncrashed's image is drawn: from its first frame of this flight on, and then for the
+/// rest of the flight, frozen while Uncrashed is paused (the mod never draws an OSD of its own).
+/// Reset when a flight starts: a frame already published then (Uncrashed paused before the
+/// takeoff, its last copy maybe of its level with the world still drawn) is not shown.
 #[derive(Default)]
 pub(crate) struct Liveness {
     /// The newest frame seen, once watching (`None`: not yet).
     frame: Option<u64>,
-    /// When a frame newer than the first seen came (0: none yet).
-    since_ms: u64,
+    /// A frame newer than the first seen came.
+    came: bool,
 }
 
 impl Liveness {
-    /// `newest_frame`: the newest frame published (0: none) at `now_ms`; returns live.
-    pub(crate) fn update(&mut self, newest_frame: u64, now_ms: u64) -> bool {
+    /// `newest_frame`: the newest frame published (0: none); returns drawn.
+    pub(crate) fn update(&mut self, newest_frame: u64) -> bool {
         match self.frame {
             None => self.frame = Some(newest_frame),
             Some(f) if f != newest_frame => {
                 self.frame = Some(newest_frame);
-                self.since_ms = now_ms;
+                self.came = true;
             }
             Some(_) => {}
         }
-        newest_frame != 0 && self.since_ms != 0 && now_ms.saturating_sub(self.since_ms) <= STALE_MS
+        newest_frame != 0 && self.came
     }
 }
 
@@ -208,14 +206,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stale_image_falls_back() {
+    fn drawn_from_the_first_frame_of_the_flight() {
         let mut l = Liveness::default();
-        assert!(!l.update(1, 900), "already there when watching starts");
-        assert!(l.update(2, 1000));
-        assert!(l.update(2, 1000 + STALE_MS), "still live");
-        assert!(!l.update(2, 1001 + STALE_MS), "no new frame: fallback");
-        assert!(l.update(3, 1100 + STALE_MS));
-        assert!(!Liveness::default().update(0, 5), "no frame yet");
+        assert!(!l.update(1), "already there when watching starts");
+        assert!(l.update(2));
+        assert!(l.update(3));
+        assert!(!Liveness::default().update(0), "no frame yet");
     }
 
     /// Uncrashed copies no frame while the mod pauses it: the last one, from before the flight
@@ -223,19 +219,19 @@ mod tests {
     #[test]
     fn frame_from_before_the_flight_is_not_shown() {
         let mut l = Liveness::default();
-        assert!(!l.update(7, 1000));
-        assert!(!l.update(7, 1010));
-        assert!(l.update(8, 1020), "a frame of this flight");
+        assert!(!l.update(7));
+        assert!(!l.update(7));
+        assert!(l.update(8), "a frame of this flight");
     }
 
-    /// Uncrashed stalls up to about 900 ms while it loads the drone after takeoff: the last
-    /// image stays rather than switching to the mod's OSD and back.
+    /// The mod's own OSD is never drawn any more: once this flight's image came, it stays,
+    /// frozen while Uncrashed is paused (the F11 menu, the game's pause).
     #[test]
-    fn short_stalls_keep_the_image() {
+    fn the_image_stays_while_uncrashed_is_paused() {
         let mut l = Liveness::default();
-        l.update(1, 0);
-        assert!(l.update(2, 1000));
-        assert!(l.update(2, 1900), "900 ms stall");
+        l.update(1);
+        assert!(l.update(2));
+        assert!(l.update(2), "a minute in the menu");
     }
 
     #[test]

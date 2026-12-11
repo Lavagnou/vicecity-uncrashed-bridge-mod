@@ -5,7 +5,8 @@
 // The game image, rendered rectilinear with Uncrashed's (wider) render field
 // of view, is read at a radially scaled point, then faded to black past the
 // rendered image's edge, red last and blue first.
-// Followed by analog.hlsl (the analog video look and the pass's entry point).
+// Followed by analog.hlsl (the analog video look and the pass's entry point), then
+// signal.hlsl (the signal screen's static, its own entry point).
 
 cbuffer LensPass : register(b0)
 {
@@ -17,6 +18,8 @@ cbuffer LensPass : register(b0)
     float4 analog;
     // bands of colour: top, bottom (fractions of the height), segment length (pixels), unused
     float4 bands[4];
+    // x: the signal screen's static (0 to 1, signal.hlsl)
+    float4 signal;
 };
 
 Texture2D<float4> scene : register(t0);

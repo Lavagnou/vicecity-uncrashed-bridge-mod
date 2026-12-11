@@ -199,9 +199,12 @@ pub struct Renderer {
     started: Instant,
     /// The analog look's glitches.
     glitches: crate::analog::Glitches,
+    /// The video frame of the frame drawn (60 a second): the analog look's and the static's.
+    video_frame: u64,
 }
 
 type Pipelines = (
+    ID3D12PipelineState,
     ID3D12PipelineState,
     ID3D12PipelineState,
     ID3D12PipelineState,
@@ -292,6 +295,7 @@ impl Renderer {
                 luid,
                 started: Instant::now(),
                 glitches: crate::analog::Glitches::new(u64::from(std::process::id())),
+                video_frame: 0,
             })
         }
     }
@@ -386,7 +390,17 @@ impl Renderer {
             true,
             false,
         )?;
-        let p = (lens, osd, image);
+        // the signal screen's static, blended premultiplied like the image
+        let signal = pipeline(
+            &self.device,
+            &self.root,
+            &self.shaders.lens_vs.0,
+            &self.shaders.signal_ps.0,
+            format,
+            true,
+            false,
+        )?;
+        let p = (lens, osd, image, signal);
         self.pipelines.insert(format.0, p.clone());
         Ok(p)
     }
@@ -478,8 +492,7 @@ impl Renderer {
             // SAFETY: fence opened from the ring.
             .newest(unsafe { ring.written.GetCompletedValue() })
             .map_or(0, |(_, f)| f);
-        let now = self.started.elapsed().as_millis() as u64 + 1;
-        if !self.liveness.update(newest, now) {
+        if !self.liveness.update(newest) {
             return None;
         }
         let (slot, _frame, release) = ring.claim(link.image)?;
@@ -649,11 +662,10 @@ impl Renderer {
         frame: &OverlayFrame,
         textures: &egui::TexturesDelta,
     ) -> Result<(), String> {
-        let analog = frame.analog.then(|| {
-            let video_frame =
-                self.started.elapsed().as_millis() as u64 * crate::analog::VIDEO_FPS / 1000;
-            self.glitches.frame(video_frame)
-        });
+        let video_frame =
+            self.started.elapsed().as_millis() as u64 * crate::analog::VIDEO_FPS / 1000;
+        let analog = frame.analog.then(|| self.glitches.frame(video_frame));
+        self.video_frame = video_frame;
         self.draw_with(target, frame, textures, analog)
     }
 
@@ -669,7 +681,7 @@ impl Renderer {
         let desc = unsafe { target.GetDesc() };
         let format = view_format(desc.Format)
             .ok_or_else(|| format!("frame format {} not supported", desc.Format.0))?;
-        let (lens_pso, osd_pso, image_pso) = self.pipelines_for(format)?;
+        let (lens_pso, osd_pso, image_pso, signal_pso) = self.pipelines_for(format)?;
         let copy = self.copy_for(&desc, format)?;
 
         let index = self.frame % IN_FLIGHT;
@@ -737,7 +749,12 @@ impl Renderer {
             },
         };
         let (w, h) = (desc.Width as f32, desc.Height as f32);
-        let constants = constants(frame, analog);
+        let constants = constants(
+            frame,
+            analog,
+            analog.map_or(self.video_frame, |a| u64::from(a.video_frame)),
+        );
+        let signal = frame.signal.filter(|s| *s > 0.0);
         // the picture is redrawn for the lens or the analog look
         let picture_pass = frame.lens.warp || analog.is_some();
         let viewport = D3D12_VIEWPORT {
@@ -809,6 +826,11 @@ impl Renderer {
                 list.RSSetScissorRects(&[full]);
                 list.SetPipelineState(&image_pso);
                 list.SetGraphicsRootDescriptorTable(1, self.srv_gpu(IMAGE_SLOT + slot as u32));
+                list.DrawInstanced(3, 1, 0, 0);
+            }
+            if signal.is_some() {
+                list.RSSetScissorRects(&[full]);
+                list.SetPipelineState(&signal_pso);
                 list.DrawInstanced(3, 1, 0, 0);
             }
             if applied.is_ok() && indices > 0 {
@@ -902,12 +924,20 @@ impl Renderer {
 }
 
 /// Root constants of the passes: the lens (4), the OSD's screen (4), the analog look (4) and its
-/// bands of colour (4 x 4), as `shaders/lens.hlsl` declares them.
-const CONSTANTS: usize = 28;
+/// bands of colour (4 x 4), the signal screen (4), as `shaders/lens.hlsl` declares them.
+const CONSTANTS: usize = 32;
 
-/// The passes' constants for `frame`, with the analog look's frame if it is on.
-fn constants(frame: &OverlayFrame, analog: Option<crate::analog::AnalogFrame>) -> [f32; CONSTANTS] {
+/// The passes' constants for `frame`, with the analog look's frame if it is on, at
+/// `video_frame` (60 a second).
+fn constants(
+    frame: &OverlayFrame,
+    analog: Option<crate::analog::AnalogFrame>,
+    video_frame: u64,
+) -> [f32; CONSTANTS] {
     let mut c = [0.0; CONSTANTS];
+    // the shader reads the frame as a float: exact up to 2^24 (77 hours at 60 frames/s)
+    c[8] = (video_frame % (1 << 24)) as f32;
+    c[28] = frame.signal.unwrap_or(0.0);
     c[0] = frame.lens.k;
     c[1] = frame.lens.aspect;
     c[2] = if frame.lens.warp { 1.0 } else { 0.0 };
@@ -915,8 +945,6 @@ fn constants(frame: &OverlayFrame, analog: Option<crate::analog::AnalogFrame>) -
     c[5] = frame.screen[1];
     if let Some(a) = analog {
         c[3] = 1.0;
-        // the shader reads the frame as a float: exact up to 2^24 (77 hours at 60 frames/s)
-        c[8] = (a.video_frame % (1 << 24)) as f32;
         c[9] = a.glitch;
         c[10] = a.jitter;
         for (i, b) in a.bands.iter().enumerate() {
@@ -1397,6 +1425,7 @@ mod tests {
             screen: [W as f32, H as f32],
             flight: true,
             analog: false,
+            signal: None,
         };
         renderer
             .draw(&target, &frame, &egui::TexturesDelta::default())
@@ -1432,6 +1461,7 @@ mod tests {
             screen: out.screen,
             flight: true,
             analog: false,
+            signal: None,
         };
         renderer.draw(&target, &frame, &out.textures).unwrap();
         out.textures.clear();
@@ -1623,6 +1653,57 @@ mod tests {
         assert_eq!(gpu.read(&target), before);
     }
 
+    /// The signal screen's static covers the picture (red here) with grey snow, changing each
+    /// video frame; half faded, the picture shows through.
+    #[test]
+    fn signal_static_covers_the_picture() {
+        let mut gpu = Gpu::new();
+        let mut renderer = Renderer::new(gpu.queue.clone()).unwrap();
+        let red = [1.0, 0.0, 0.0, 1.0];
+        let at = |strength| OverlayFrame {
+            signal: Some(strength),
+            ..frame_for_test(false)
+        };
+        let channel = |pixels: &[[u8; 4]], c: usize| {
+            let centre: Vec<f64> = (H / 4..3 * H / 4)
+                .flat_map(|y| (W / 4..3 * W / 4).map(move |x| (x, y)))
+                .map(|(x, y)| f64::from(pixel(pixels, x, y)[c]))
+                .collect();
+            centre.iter().sum::<f64>() / centre.len() as f64
+        };
+        let target = gpu.target_of(red);
+        renderer
+            .draw(&target, &at(1.0), &egui::TexturesDelta::default())
+            .unwrap();
+        renderer.wait_idle();
+        let first = gpu.read(&target);
+        let centre = (W / 4, H / 4, 3 * W / 4, 3 * H / 4);
+        let (mean, spread) = luma_stats(&first, centre);
+        assert!((25.0..140.0).contains(&mean), "level {mean}");
+        assert!(spread > 20.0, "snow spread {spread}");
+        let (r, g) = (channel(&first, 0), channel(&first, 1));
+        assert!((r - g).abs() < 10.0, "no red left: {r} {g}");
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        let target = gpu.target_of(red);
+        renderer
+            .draw(&target, &at(1.0), &egui::TexturesDelta::default())
+            .unwrap();
+        renderer.wait_idle();
+        let second = gpu.read(&target);
+        let changed = first.iter().zip(&second).filter(|(a, b)| a != b).count();
+        assert!(changed > (W * H / 2) as usize, "{changed} pixels changed");
+        let target = gpu.target_of(red);
+        renderer
+            .draw(&target, &at(0.5), &egui::TexturesDelta::default())
+            .unwrap();
+        renderer.wait_idle();
+        let half = gpu.read(&target);
+        assert!(
+            channel(&half, 0) > channel(&half, 1) + 90.0,
+            "the picture shows through"
+        );
+    }
+
     /// For `tools/analog_fit.py compare`: Uncrashed's image as rendered (`UCB_ANALOG_REF`, raw
     /// RGBA 1280 x 720 from `analog_fit.py export-ref`) through the mod's analog look, 60 quiet
     /// video frames written to `UCB_ANALOG_OUT` as `ucb-analog-NNNN.bmp`, then one of each kind
@@ -1681,26 +1762,72 @@ mod tests {
                 )
                 .unwrap();
             renderer.wait_idle();
-            let px = gpu.read(&target);
-            let mut bmp = Vec::with_capacity(54 + px.len() * 3);
-            let size = 54 + W * H * 3;
-            bmp.extend(b"BM");
-            bmp.extend(size.to_le_bytes());
-            bmp.extend([0u8; 4]);
-            bmp.extend(54u32.to_le_bytes());
-            bmp.extend(40u32.to_le_bytes());
-            bmp.extend(W.to_le_bytes());
-            bmp.extend(H.to_le_bytes());
-            bmp.extend(1u16.to_le_bytes());
-            bmp.extend(24u16.to_le_bytes());
-            bmp.extend([0u8; 24]);
-            for y in (0..H).rev() {
-                for x in 0..W {
-                    let p = pixel(&px, x, y);
-                    bmp.extend([p[2], p[1], p[0]]);
-                }
+            write_bmp(&format!("{out}/{name}"), &gpu.read(&target));
+        }
+    }
+
+    /// A frame read back, as a 24-bit BMP.
+    fn write_bmp(path: &str, px: &[[u8; 4]]) {
+        let mut bmp = Vec::with_capacity(54 + px.len() * 3);
+        let size = 54 + W * H * 3;
+        bmp.extend(b"BM");
+        bmp.extend(size.to_le_bytes());
+        bmp.extend([0u8; 4]);
+        bmp.extend(54u32.to_le_bytes());
+        bmp.extend(40u32.to_le_bytes());
+        bmp.extend(W.to_le_bytes());
+        bmp.extend(H.to_le_bytes());
+        bmp.extend(1u16.to_le_bytes());
+        bmp.extend(24u16.to_le_bytes());
+        bmp.extend([0u8; 24]);
+        for y in (0..H).rev() {
+            for x in 0..W {
+                let p = pixel(px, x, y);
+                bmp.extend([p[2], p[1], p[0]]);
             }
-            std::fs::write(format!("{out}/{name}"), bmp).unwrap();
+        }
+        std::fs::write(path, bmp).unwrap();
+    }
+
+    /// To look at the signal screen: a picture (`UCB_ANALOG_REF`, raw RGBA 1280 x 720) under the
+    /// static and its texts, full then fading, written to `UCB_SIGNAL_OUT` as
+    /// `ucb-signal-NNN.bmp` (strength in hundredths).
+    #[test]
+    #[ignore = "renders the signal screen to look at"]
+    fn signal_screen_renders() {
+        let (Ok(src), Ok(out)) = (
+            std::env::var("UCB_ANALOG_REF"),
+            std::env::var("UCB_SIGNAL_OUT"),
+        ) else {
+            panic!("UCB_ANALOG_REF and UCB_SIGNAL_OUT not set");
+        };
+        let rgba = std::fs::read(src).unwrap();
+        let mut gpu = Gpu::new();
+        let mut renderer = Renderer::new(gpu.queue.clone()).unwrap();
+        let mut screen = OsdFrame::new();
+        for strength in [1.0f32, 0.75, 0.5, 0.25] {
+            let mut drawn = screen.draw(
+                [W, H],
+                crate::view::ScreenContent {
+                    signal: Some(crate::view::SignalScreen {
+                        strength,
+                        status: "Placing the drone…".into(),
+                    }),
+                    ..Default::default()
+                },
+            );
+            let frame = OverlayFrame {
+                osd: std::mem::take(&mut drawn.primitives),
+                screen: drawn.screen,
+                signal: Some(strength),
+                ..frame_for_test(true)
+            };
+            let target = gpu.target_from(&rgba);
+            renderer.draw(&target, &frame, &drawn.textures).unwrap();
+            drawn.textures.clear();
+            renderer.wait_idle();
+            let name = format!("{out}/ucb-signal-{:03}.bmp", (strength * 100.0) as u32);
+            write_bmp(&name, &gpu.read(&target));
         }
     }
 
@@ -1711,6 +1838,7 @@ mod tests {
             screen: [W as f32, H as f32],
             flight,
             analog: false,
+            signal: None,
         }
     }
 
@@ -1725,7 +1853,7 @@ mod tests {
         unsafe { osd_image::attach(image, 0) };
         renderer.set_ring_for_test(ring);
         // the flight began before these frames were published (an older frame is not shown)
-        renderer.liveness.update(0, 1);
+        renderer.liveness.update(0);
         let target = gpu.white_target();
         let drawn = renderer.draw(
             &target,
@@ -1786,7 +1914,7 @@ mod tests {
         // SAFETY: leaked, never freed.
         unsafe { osd_image::attach(image, 0) };
         renderer.set_ring_for_test(ring);
-        renderer.liveness.update(0, 1);
+        renderer.liveness.update(0);
         let target = gpu.white_target();
         let mut drawn = Vec::new();
         for flight in [true, false, true] {
@@ -1864,6 +1992,7 @@ mod tests {
                 screen: out.screen,
                 flight: true,
                 analog: false,
+                signal: None,
             };
             let target = gpu.white_target();
             renderer.draw(&target, &frame, &out.textures).unwrap();
@@ -2033,6 +2162,7 @@ mod tests {
                     screen: out.screen,
                     flight: true,
                     analog: false,
+                    signal: None,
                 };
                 let target = gpu.white_target();
                 renderer.draw(&target, &frame, &out.textures).unwrap();

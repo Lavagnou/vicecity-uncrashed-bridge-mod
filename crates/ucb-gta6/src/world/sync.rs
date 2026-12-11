@@ -381,7 +381,7 @@ mod tests {
     use crate::world::city::{Placed, key_of};
     use crate::world::shapes::Shape;
     use std::cell::RefCell;
-    use ucb_proto::{BridgeStatus, DroneState, MESH_POOL_LEN, MeshData, OsdTable, Preset};
+    use ucb_proto::{BridgeStatus, DroneState, MESH_POOL_LEN, MeshData, Preset};
 
     /// Accepts `per_frame` commands, then refuses until `next_frame`; a pool of `pool` bytes
     /// released at each frame.
@@ -439,9 +439,6 @@ mod tests {
         fn shutdown(self) {}
         fn presets(&self) -> Vec<Preset> {
             Vec::new()
-        }
-        fn osd(&self) -> Option<OsdTable> {
-            None
         }
         fn write_mesh(&self, blob: &[u8]) -> Option<PoolSpan> {
             let mut u = self.used.borrow_mut();

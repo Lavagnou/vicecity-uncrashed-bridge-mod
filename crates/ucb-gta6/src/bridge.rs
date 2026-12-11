@@ -15,8 +15,8 @@ use ucb_launch::process::{
 };
 use ucb_launch::steam;
 use ucb_proto::{
-    BridgeStatus, Command, DroneSource, DroneState, FlightRates, OsdTable, Preset, ShapeDesc,
-    ShapeKind, TRY_READS,
+    BridgeStatus, Command, DroneSource, DroneState, FlightRates, Preset, ShapeDesc, ShapeKind,
+    TRY_READS,
 };
 
 /// One turn of the client thread: the heartbeat never drifts further than this.
@@ -111,8 +111,6 @@ pub trait Link {
     fn shutdown(self);
     /// Uncrashed's official drones, as the bridge published them.
     fn presets(&self) -> Vec<Preset>;
-    /// Uncrashed's OSD, as the bridge last read it.
-    fn osd(&self) -> Option<OsdTable>;
     /// A command of the city: refused quietly when the ring is full (it comes again next frame).
     fn push_quiet(&self, c: Command) -> bool {
         self.push(c)
@@ -170,9 +168,6 @@ impl Link for Session {
             .try_read(TRY_READS)
             .map(|p| p.list())
             .unwrap_or_default()
-    }
-    fn osd(&self) -> Option<OsdTable> {
-        self.shared().osd.try_read(TRY_READS)
     }
     fn push_quiet(&self, c: Command) -> bool {
         // half the ring at most: the drone's commands always find room
@@ -249,9 +244,6 @@ impl Link for GameSession {
     fn presets(&self) -> Vec<Preset> {
         Link::presets(self.session())
     }
-    fn osd(&self) -> Option<OsdTable> {
-        Link::osd(self.session())
-    }
     fn push_quiet(&self, c: Command) -> bool {
         Link::push_quiet(self.session(), c)
     }
@@ -284,7 +276,6 @@ pub struct Client<L: Link> {
     /// Takeoff requested, done as soon as the drone is ready.
     takeoff: bool,
     latest: Option<DroneState>,
-    osd: Option<OsdTable>,
     /// The mod's controls: the latest wanted, the last sent, and whether the bridge holds them.
     inputs: Option<[f32; 8]>,
     inputs_sent: Option<[f32; 8]>,
@@ -348,7 +339,6 @@ impl<L: Link> Client<L> {
             want_ready: false,
             takeoff: false,
             latest: None,
-            osd: None,
             inputs: None,
             inputs_sent: None,
             inputs_held: false,
@@ -387,9 +377,11 @@ impl<L: Link> Client<L> {
         self.latest
     }
 
-    /// Uncrashed's OSD, with the fresh drone state only.
-    pub fn osd(&self) -> Option<OsdTable> {
-        self.osd
+    /// The drone not yet let go: takeoff asked for, or held at its takeoff point while GTA's
+    /// ground is built under it.
+    #[must_use]
+    pub fn holding(&self) -> bool {
+        self.takeoff || self.ground_wait.is_some()
     }
 
     /// Turns closer together while the mod's controls fly (their latency).
@@ -495,7 +487,6 @@ impl<L: Link> Client<L> {
     pub fn tick(&mut self, now_ms: u64, last_frame_ms: u64) {
         let Some(l) = self.link.as_ref() else {
             self.latest = None;
-            self.osd = None;
             return;
         };
         l.beat(now_ms);
@@ -625,7 +616,6 @@ impl<L: Link> Client<L> {
             },
             _ => None,
         };
-        self.osd = if self.latest.is_some() { l.osd() } else { None };
         if let Some(since) = self.ground_wait
             && self.phase == Phase::Ready
         {
@@ -709,7 +699,6 @@ impl<L: Link> Client<L> {
         self.want_ready = false;
         self.takeoff = false;
         self.latest = None;
-        self.osd = None;
         self.inputs = None;
         self.inputs_sent = None;
         self.inputs_held = false;
@@ -767,8 +756,8 @@ struct Shared {
     controls: Option<(String, crate::controls::DeviceControls)>,
     state: Option<Uncrashed>,
     latest: Option<DroneState>,
-    osd: Option<OsdTable>,
     presets: Vec<Preset>,
+    holding: bool,
 }
 
 /// The bridge client and its `ucb-client` thread.
@@ -777,8 +766,8 @@ pub struct Bridge {
     /// Last copies read, kept if the lock is taken.
     state: Mutex<Uncrashed>,
     latest: Mutex<Option<DroneState>>,
-    osd: Mutex<Option<OsdTable>>,
     presets: Mutex<Vec<Preset>>,
+    holding: std::sync::atomic::AtomicBool,
 }
 
 impl Bridge {
@@ -797,8 +786,8 @@ impl Bridge {
             shared,
             state: Mutex::new(Uncrashed::Idle),
             latest: Mutex::new(None),
-            osd: Mutex::new(None),
             presets: Mutex::new(Vec::new()),
+            holding: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -831,9 +820,7 @@ impl Bridge {
             if let Ok(mut mine) = self.latest.lock() {
                 *mine = s.latest;
             }
-            if let Ok(mut mine) = self.osd.lock() {
-                *mine = s.osd;
-            }
+            self.holding.store(s.holding, Ordering::Relaxed);
             if let Ok(mut mine) = self.presets.lock()
                 && mine.len() != s.presets.len()
             {
@@ -876,9 +863,9 @@ impl Bridge {
         }
     }
 
-    /// Uncrashed's OSD, while flying (copied with the state by `latest`).
-    pub fn osd(&self) -> Option<OsdTable> {
-        self.osd.lock().ok().and_then(|s| *s)
+    /// The drone not yet let go after the takeoff (copied with the state by `state`).
+    pub fn holding(&self) -> bool {
+        self.holding.load(Ordering::Relaxed)
     }
 }
 
@@ -975,7 +962,7 @@ fn run(bridge_dll: &Path, shared: &Mutex<Shared>) {
                 s.state = Some(client.state().clone());
             }
             s.latest = client.latest();
-            s.osd = client.osd();
+            s.holding = client.holding();
             if s.presets.len() != client.presets().len() {
                 s.presets = client.presets().to_vec();
             }
@@ -1006,7 +993,6 @@ mod tests {
         closed: bool,
         state: DroneState,
         presets: Vec<ucb_proto::Preset>,
-        osd: Option<ucb_proto::OsdTable>,
         city_epoch: u32,
     }
 
@@ -1052,9 +1038,6 @@ mod tests {
         }
         fn presets(&self) -> Vec<ucb_proto::Preset> {
             self.0.borrow().presets.clone()
-        }
-        fn osd(&self) -> Option<ucb_proto::OsdTable> {
-            self.0.borrow().osd
         }
         fn write_mesh(&self, blob: &[u8]) -> Option<ucb_proto::PoolSpan> {
             Some(ucb_proto::PoolSpan {
@@ -1153,6 +1136,7 @@ mod tests {
         let mut c = Client::new();
         let mut n = 0;
         c.handle(Request::TakeOff);
+        assert!(c.holding(), "held from the request on");
         link.0.borrow_mut().state.floor_cm = f32::NAN;
         let mut now = 0;
         for _ in 0..20 {
@@ -1162,6 +1146,7 @@ mod tests {
         }
         let held = placements(&link.0.borrow());
         assert!(held > 5, "placed again while the city is missing ({held})");
+        assert!(c.holding());
         {
             let mut v = link.0.borrow_mut();
             v.state.step = 100;
@@ -1169,6 +1154,7 @@ mod tests {
         }
         let now = turns(&mut c, &link, now, 3, &mut n);
         let at_ground = placements(&link.0.borrow());
+        assert!(!c.holding(), "let go");
         turns(&mut c, &link, now, 20, &mut n);
         assert_eq!(
             placements(&link.0.borrow()),
@@ -1912,29 +1898,6 @@ mod tests {
         link.0.borrow_mut().state.step = 52;
         turns(&mut c, &link, 300, 1, &mut n);
         assert_eq!(c.latest().map(|s| s.step), Some(52));
-    }
-
-    /// Uncrashed's OSD only with a fresh drone state (never the previous flight's).
-    #[test]
-    fn osd_with_the_fresh_state() {
-        let link = FakeLink::new(&[BridgeStatus::ReflectionReady, BridgeStatus::DroneReady]);
-        let mut table = ucb_proto::OsdTable::default();
-        table.push(ucb_proto::OsdItem::new(
-            ucb_proto::OsdKind::Crosshair,
-            [0.5; 4],
-        ));
-        link.0.borrow_mut().osd = Some(table);
-        link.0.borrow_mut().state.step = 50;
-        let mut c = Client::new();
-        let mut n = 0;
-        c.handle(Request::Prepare);
-        turns(&mut c, &link, 0, 3, &mut n);
-        c.handle(Request::TakeOff);
-        turns(&mut c, &link, 100, 1, &mut n);
-        assert!(c.osd().is_none(), "the previous flight's");
-        link.0.borrow_mut().state.step = 52;
-        turns(&mut c, &link, 200, 1, &mut n);
-        assert_eq!(c.osd().map(|t| t.items().len()), Some(1));
     }
 
     /// GTA no longer calls the frame hook (loading, minimised window): pause, then resume.
