@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The signal screen: from the moment FPV mode is asked for until the drone flies under the
 //! player's sticks (Uncrashed launched, the drone held at its takeoff point while GTA's ground
-//! is built under it, Uncrashed's image arrived), the screen shows static and "searching for
+//! is built under it, the drone loaded and its build computed, Uncrashed's image arrived), the
+//! screen shows static and "searching for
 //! video signal" instead of a frozen picture, an OSD tied to nothing and a drone that jumps.
 //! Then the signal locks: the static fades out.
 
@@ -10,6 +11,8 @@ use std::time::{Duration, Instant};
 /// Once the drone is let go, how long to wait for Uncrashed's image before showing the flight
 /// without it.
 pub const IMAGE_WAIT: Duration = Duration::from_millis(3000);
+/// Past this, a drone still loading is shown all the same (it may never say it is done).
+pub const LOADING_MAX: Duration = Duration::from_millis(10_000);
 /// Full static a little longer once all is ready: the drone's first steps after its release.
 pub const SETTLE: Duration = Duration::from_millis(250);
 /// The static fading out as the signal locks.
@@ -24,6 +27,8 @@ pub struct Progress {
     pub flying: bool,
     /// The drone still held at its takeoff point.
     pub holding: bool,
+    /// Let go, the drone not yet ready to fly (its settings, its build).
+    pub loading: bool,
     /// Uncrashed's OSD image is drawn.
     pub image_live: bool,
 }
@@ -31,6 +36,7 @@ pub struct Progress {
 /// The signal screen's state through one start of FPV mode.
 #[derive(Default)]
 pub struct Acquire {
+    loading_since: Option<Instant>,
     released: Option<Instant>,
     ready: Option<Instant>,
 }
@@ -45,7 +51,15 @@ impl Acquire {
         if self.ready.is_none() {
             if !p.flying || p.holding {
                 self.released = None;
+                self.loading_since = None;
                 return Some(1.0);
+            }
+            if p.loading {
+                let since = *self.loading_since.get_or_insert(now);
+                if now.duration_since(since) < LOADING_MAX {
+                    self.released = None;
+                    return Some(1.0);
+                }
             }
             let released = *self.released.get_or_insert(now);
             if p.image_live || now.duration_since(released) >= IMAGE_WAIT {
@@ -72,6 +86,8 @@ pub fn status(p: Progress, waiting: Option<&str>) -> String {
         waiting.unwrap_or("Connecting…").to_owned()
     } else if p.holding {
         "Placing the drone…".to_owned()
+    } else if p.loading {
+        "Loading the drone…".to_owned()
     } else {
         "Receiving the video…".to_owned()
     }
@@ -89,24 +105,28 @@ mod tests {
         wanted: true,
         flying: false,
         holding: false,
+        loading: false,
         image_live: false,
     };
     const HELD: Progress = Progress {
         wanted: true,
         flying: true,
         holding: true,
+        loading: false,
         image_live: false,
     };
     const RELEASED: Progress = Progress {
         wanted: true,
         flying: true,
         holding: false,
+        loading: false,
         image_live: false,
     };
     const LIVE: Progress = Progress {
         wanted: true,
         flying: true,
         holding: false,
+        loading: false,
         image_live: true,
     };
 
@@ -176,6 +196,41 @@ mod tests {
         assert_eq!(a.update(LIVE, at(t0, 7100)), Some(1.0), "settling again");
     }
 
+    const LOADING: Progress = Progress {
+        wanted: true,
+        flying: true,
+        holding: false,
+        loading: true,
+        image_live: true,
+    };
+
+    /// Let go, the drone still loading (its build computed): still covered, the image there or
+    /// not; once loaded, the signal locks.
+    #[test]
+    fn covered_while_the_drone_loads() {
+        let t0 = Instant::now();
+        let mut a = Acquire::default();
+        a.update(HELD, t0);
+        assert_eq!(a.update(LOADING, at(t0, 100)), Some(1.0));
+        assert_eq!(a.update(LOADING, at(t0, 4000)), Some(1.0));
+        assert_eq!(a.update(LIVE, at(t0, 4100)), Some(1.0), "settling");
+        let end = 4100 + (SETTLE + FADE).as_millis() as u64;
+        assert_eq!(a.update(LIVE, at(t0, end)), None);
+    }
+
+    /// A drone that never says it is loaded does not keep the screen covered for ever.
+    #[test]
+    fn loading_given_up_after_a_while() {
+        let t0 = Instant::now();
+        let mut a = Acquire::default();
+        a.update(LOADING, t0);
+        let max = LOADING_MAX.as_millis() as u64;
+        assert_eq!(a.update(LOADING, at(t0, max - 1)), Some(1.0));
+        assert_eq!(a.update(LOADING, at(t0, max)), Some(1.0), "settling");
+        let end = max + (SETTLE + FADE).as_millis() as u64;
+        assert_eq!(a.update(LOADING, at(t0, end)), None);
+    }
+
     #[test]
     fn status_says_what_the_start_waits_for() {
         assert_eq!(
@@ -184,6 +239,7 @@ mod tests {
         );
         assert_eq!(status(WAITING, None), "Connecting…");
         assert_eq!(status(HELD, None), "Placing the drone…");
+        assert_eq!(status(LOADING, None), "Loading the drone…");
         assert_eq!(status(RELEASED, None), "Receiving the video…");
     }
 }

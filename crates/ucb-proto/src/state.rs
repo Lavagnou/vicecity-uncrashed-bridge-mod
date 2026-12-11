@@ -62,7 +62,10 @@ pub struct DroneState {
     pub raw_axes: [f32; 8],
     pub armed: u8,
     pub crashed: u8,
-    pub _pad: [u8; 2],
+    /// 1 while the drone is not yet ready to fly: Uncrashed's settings not loaded, the drone
+    /// asked for not yet loaded, or its build still being computed.
+    pub setting_up: u8,
+    pub _pad: u8,
     /// Uncrashed's own flight settings for this player, as read before the mod changed any.
     pub uncrashed: UncrashedSettings,
     /// Unreal z (cm) of the lowest surface below the drone (down to 300 m); NaN: unknown.

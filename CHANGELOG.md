@@ -9,8 +9,9 @@
 
 - **Signal screen while FPV mode starts**: from the moment FPV mode is asked for until the drone
   answers the sticks, the screen shows an analog receiver's static, "searching for video
-  signal" and what the start waits for (Uncrashed starting, the drone placed, the video coming),
-  then the signal locks and the static fades out. No more frozen picture, OSD tied to nothing
+  signal" and what the start waits for (Uncrashed starting, the drone placed, the drone loaded
+  with its build and the player's rates, the video coming), then the signal locks and the static
+  fades out: the drone answers as soon as the picture shows. No more frozen picture, OSD tied to nothing
   and drone jumping back to its takeoff point; the character stays still behind it.
 - **Only Uncrashed's OSD**: the simplified OSD the mod drew when Uncrashed's image was late or
   stopped (the F11 menu pauses Uncrashed) is gone. Uncrashed's image stays, frozen while it is

@@ -284,6 +284,8 @@ fn run(a: &args::Args) -> Result<(), String> {
         let mut last_osd = Instant::now();
         let mut last_step = u64::MAX;
         let mut replay_done = false;
+        // the drone's setting up, as last seen
+        let mut setting_up = None;
         let mut pause_started: Option<(Instant, Option<u64>)> = None;
         let mut pause_done = !a.pause_test;
         let mut reload_done = a.reload_after.is_none();
@@ -347,6 +349,19 @@ fn run(a: &args::Args) -> Result<(), String> {
             }
             if s.step != last_step {
                 last_step = s.step;
+                if setting_up != Some(s.setting_up) {
+                    setting_up = Some(s.setting_up);
+                    println!(
+                        "drone {} at {:.2} s (armed {})",
+                        if s.setting_up != 0 {
+                            "setting up"
+                        } else {
+                            "ready to fly"
+                        },
+                        s.sim_time_s,
+                        s.armed
+                    );
+                }
                 if let Some(w) = record.as_mut() {
                     let _ = writeln!(w, "{}", csv_line(&s));
                 }

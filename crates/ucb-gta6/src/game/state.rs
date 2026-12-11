@@ -883,6 +883,7 @@ impl ModState {
             wanted: !matches!(self.mode, Mode::Ground),
             flying: in_flight,
             holding: self.bridge.as_ref().is_some_and(Bridge::holding),
+            loading: self.bridge.as_ref().is_some_and(Bridge::loading),
             image_live: crate::overlay::osd_image::is_live(),
         };
         let signal = self

@@ -44,6 +44,13 @@ impl Settle {
     }
 }
 
+/// The drone not yet ready to fly: Uncrashed's settings not loaded (`loaded`), the drone asked
+/// for (`wanted`) not yet loaded (`applied`), or its build still being computed.
+#[must_use]
+pub fn setting_up(loaded: bool, wanted: bool, applied: bool, settle: &Settle) -> bool {
+    !loaded || (wanted && !applied) || settle.due.is_some()
+}
+
 /// The player's saved build `name`, read from its file (never written) by Uncrashed's own
 /// parser (`DroneBuildLibrary::DroneBuildFromJson`).
 pub fn user_build(ue: &Ue, name: &str) -> Result<Vec<u8>, &'static str> {
@@ -134,5 +141,26 @@ mod tests {
         assert!(!s.due(2000));
         assert!(s.due(1000 + SETTLE_MS));
         assert!(!s.due(9000), "once");
+    }
+
+    /// The drone is ready to fly once Uncrashed loaded its settings, the drone asked for is
+    /// loaded and its build has settled (the mod's rates and settings on again).
+    #[test]
+    fn setting_up_until_the_build_settled() {
+        let mut s = Settle::default();
+        let up = |s: &Settle, loaded, wanted, applied| setting_up(loaded, wanted, applied, s);
+        assert!(
+            up(&s, false, false, false),
+            "Uncrashed's settings not loaded"
+        );
+        assert!(!up(&s, true, false, false), "Uncrashed's own drone");
+        assert!(
+            up(&s, true, true, false),
+            "the drone asked for not loaded yet"
+        );
+        s.start(1000);
+        assert!(up(&s, true, true, true), "its build computing");
+        assert!(s.due(1000 + SETTLE_MS));
+        assert!(!up(&s, true, true, true), "settled");
     }
 }

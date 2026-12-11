@@ -349,6 +349,8 @@ pub struct Session {
     /// The official drone asked by the client, and the drone it was last applied to.
     build: Option<DroneSource>,
     build_applied_to: Option<crate::ue::UObjectPtr>,
+    /// Uncrashed has loaded its settings onto the drone's controller.
+    settings_loaded: bool,
     /// A build loaded through Uncrashed's drone menu, still being computed.
     settle: crate::builds::Settle,
 }
@@ -397,6 +399,7 @@ impl Session {
             official: Vec::new(),
             build: None,
             build_applied_to: None,
+            settings_loaded: false,
             settle: crate::builds::Settle::default(),
         }
     }
@@ -442,11 +445,11 @@ impl Session {
             self.poll_loading(now_ms, since);
         }
         // what the mod applies waits for Uncrashed's own settings load, which would overwrite it
-        if self
+        self.settings_loaded = self
             .drone
             .as_ref()
-            .is_some_and(|d| crate::flight_settings::settings_loaded(&self.ue, d.pawn))
-        {
+            .is_some_and(|d| crate::flight_settings::settings_loaded(&self.ue, d.pawn));
+        if self.settings_loaded {
             // Uncrashed's own values first, before anything the mod loads or applies
             self.capture_uncrashed(now_ms);
             self.apply_build();
@@ -870,6 +873,12 @@ impl Session {
         state.step = self.step;
         state.sim_time_s = self.sim_time_s;
         state.uncrashed = self.uncrashed.values();
+        state.setting_up = u8::from(crate::builds::setting_up(
+            self.settings_loaded,
+            self.build.is_some(),
+            self.build_applied_to == Some(drone.pawn),
+            &self.settle,
+        ));
         // GTA's city only: not the drone, not the sea box
         let mut ignore = self.shapes.actors();
         ignore.push(drone.pawn);

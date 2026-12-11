@@ -384,6 +384,13 @@ impl<L: Link> Client<L> {
         self.takeoff || self.ground_wait.is_some()
     }
 
+    /// In flight, the drone not yet ready to fly (Uncrashed's settings, the build asked for),
+    /// or no fresh state yet to say it is.
+    #[must_use]
+    pub fn loading(&self) -> bool {
+        self.in_flight && self.latest.is_none_or(|s| s.setting_up != 0)
+    }
+
     /// Turns closer together while the mod's controls fly (their latency).
     #[must_use]
     pub fn wants_fast_turns(&self) -> bool {
@@ -758,6 +765,7 @@ struct Shared {
     latest: Option<DroneState>,
     presets: Vec<Preset>,
     holding: bool,
+    loading: bool,
 }
 
 /// The bridge client and its `ucb-client` thread.
@@ -768,6 +776,7 @@ pub struct Bridge {
     latest: Mutex<Option<DroneState>>,
     presets: Mutex<Vec<Preset>>,
     holding: std::sync::atomic::AtomicBool,
+    loading: std::sync::atomic::AtomicBool,
 }
 
 impl Bridge {
@@ -788,6 +797,7 @@ impl Bridge {
             latest: Mutex::new(None),
             presets: Mutex::new(Vec::new()),
             holding: std::sync::atomic::AtomicBool::new(false),
+            loading: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -821,6 +831,7 @@ impl Bridge {
                 *mine = s.latest;
             }
             self.holding.store(s.holding, Ordering::Relaxed);
+            self.loading.store(s.loading, Ordering::Relaxed);
             if let Ok(mut mine) = self.presets.lock()
                 && mine.len() != s.presets.len()
             {
@@ -866,6 +877,11 @@ impl Bridge {
     /// The drone not yet let go after the takeoff (copied with the state by `state`).
     pub fn holding(&self) -> bool {
         self.holding.load(Ordering::Relaxed)
+    }
+
+    /// Let go, the drone not yet ready to fly (copied with the state by `state`).
+    pub fn loading(&self) -> bool {
+        self.loading.load(Ordering::Relaxed)
     }
 }
 
@@ -963,6 +979,7 @@ fn run(bridge_dll: &Path, shared: &Mutex<Shared>) {
             }
             s.latest = client.latest();
             s.holding = client.holding();
+            s.loading = client.loading();
             if s.presets.len() != client.presets().len() {
                 s.presets = client.presets().to_vec();
             }
@@ -1161,6 +1178,39 @@ mod tests {
             at_ground,
             "let go once the ground is there"
         );
+    }
+
+    /// Let go, the drone may still be setting up (Uncrashed's settings, the build asked for):
+    /// loading until its state says it is done, and while no fresh state says anything.
+    #[test]
+    fn loading_until_the_drone_is_set_up() {
+        use BridgeStatus::*;
+        let link = FakeLink::new(&[Injected, ReflectionReady, WorldReady, DroneReady]);
+        let mut c = Client::new();
+        let mut n = 0;
+        assert!(!c.loading(), "no flight");
+        c.handle(Request::TakeOff);
+        {
+            let mut v = link.0.borrow_mut();
+            v.state.step = 100;
+            v.state.floor_cm = -15.0;
+            v.state.setting_up = 1;
+        }
+        let mut now = turns(&mut c, &link, 0, 3, &mut n);
+        assert!(c.holding() || c.loading(), "not ready from the request on");
+        for step in 101..110 {
+            link.0.borrow_mut().state.step = step;
+            now = turns(&mut c, &link, now, 1, &mut n);
+        }
+        assert!(!c.holding());
+        assert!(c.loading(), "build computing");
+        {
+            let mut v = link.0.borrow_mut();
+            v.state.step = 111;
+            v.state.setting_up = 0;
+        }
+        turns(&mut c, &link, now, 1, &mut n);
+        assert!(!c.loading(), "ready to fly");
     }
 
     /// The review's placement flood: the client turns every 2 ms, Uncrashed steps every 8-16;
