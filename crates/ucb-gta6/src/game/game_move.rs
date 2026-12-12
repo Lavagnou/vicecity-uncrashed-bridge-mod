@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Moving the hidden character with the game's own code (`docs/re-notes.md` § 8).
+//! Moving the character with the game's own code (`docs/re-notes.md` § 8): putting them back
+//! at their takeoff place when they moved during a flight (`stay.rs`).
 //!
 //! A raw write of the character's position (`CPed + 0x70`) leaves the rest of the game
 //! behind: the physics object (`[ped + 0x38]`) stays at the takeoff and the game copies it
@@ -23,10 +24,6 @@ use crate::image::TitleImage;
 pub const GET_ABSOLUTE_POSITION_SLOT: usize = 39;
 /// Index of "set position (absolute point, update world, update physics, warp)".
 pub const SET_POSITION_SLOT: usize = GET_ABSOLUTE_POSITION_SLOT + 8;
-/// Pulled back further than this (m) between two frames: the game did not keep the move.
-pub const PULL_BACK_M: f64 = 30.0;
-/// Pull-backs in a row that end the moves beyond the hold radius for the flight.
-pub const PULL_BACKS_TO_STOP: u32 = 3;
 
 /// An absolute point as the game passes it: `x, y, z` then a 4th word the game overwrites
 /// with the cell.
@@ -94,37 +91,6 @@ impl GameMove {
     }
 }
 
-/// Watches the moves beyond the hold radius: after [`PULL_BACKS_TO_STOP`] pull-backs in a
-/// row the game is not keeping them, and the character is held within the radius again for
-/// the rest of the flight (the back-and-forth preceded the hangs, `docs/re-notes.md` § 8).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct MoveGuard {
-    pulled_in_a_row: u32,
-    stopped: bool,
-}
-
-impl MoveGuard {
-    /// The drift seen this frame (m, horizontal); `true` when this frame stopped the moves.
-    pub fn frame(&mut self, drift_xy: Option<f64>) -> bool {
-        if self.stopped {
-            return false;
-        }
-        match drift_xy {
-            Some(d) if d > PULL_BACK_M => self.pulled_in_a_row += 1,
-            Some(_) => self.pulled_in_a_row = 0,
-            None => {}
-        }
-        self.stopped = self.pulled_in_a_row >= PULL_BACKS_TO_STOP;
-        self.stopped
-    }
-
-    /// Moves beyond the hold radius still allowed.
-    #[must_use]
-    pub fn lifts_the_radius(&self) -> bool {
-        !self.stopped
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -150,13 +116,13 @@ pub(crate) mod tests {
             .lock()
             .unwrap()
             .push((ped as usize, p.0, world, physics, warp));
-        let bytes = crate::game::carry::hidden_bytes(
+        let bytes = crate::game::stay::position_bytes(
             [0u8; 16],
             DVec3::new(f64::from(p.0[0]), f64::from(p.0[1]), f64::from(p.0[2])),
         );
         // SAFETY: test fixture: a fake character of at least 0x80 bytes.
         unsafe {
-            ped.add(crate::game::carry::PED_POSITION)
+            ped.add(crate::game::stay::PED_POSITION)
                 .cast::<[u8; 16]>()
                 .write_unaligned(bytes);
         }
@@ -245,19 +211,5 @@ pub(crate) mod tests {
             calls.contains(&(at, [-5194.5, 3576.25, 44.0, 0.0], true, true, true)),
             "{calls:?}"
         );
-    }
-
-    #[test]
-    fn pull_backs_in_a_row_stop_the_moves() {
-        let mut g = MoveGuard::default();
-        assert!(g.lifts_the_radius());
-        assert!(!g.frame(Some(40.0)));
-        assert!(!g.frame(Some(0.5)), "one pull-back alone");
-        assert!(!g.frame(None));
-        assert!(!g.frame(Some(40.0)));
-        assert!(!g.frame(Some(40.0)));
-        assert!(g.frame(Some(40.0)), "the third in a row");
-        assert!(!g.lifts_the_radius());
-        assert!(!g.frame(Some(40.0)), "stopped once");
     }
 }

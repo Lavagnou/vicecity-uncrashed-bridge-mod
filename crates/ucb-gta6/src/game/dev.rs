@@ -25,8 +25,8 @@ pub struct OnFoot {
 pub struct InFlight {
     /// The drone, absolute.
     pub drone: DVec3,
-    /// Where the hidden character is held, absolute.
-    pub held: DVec3,
+    /// Where the character is now, absolute.
+    pub character: DVec3,
     /// Their takeoff place, absolute.
     pub home: DVec3,
     /// The `CPed`.
@@ -122,7 +122,7 @@ mod with_probes {
             if let Some(probe) = self.focus.as_mut() {
                 probe.in_flight(focus_probe::FlightSample {
                     drone: f.drone,
-                    held: f.held,
+                    held: f.character,
                     home: f.home,
                     ped: f.ped,
                     cell: f.cell,

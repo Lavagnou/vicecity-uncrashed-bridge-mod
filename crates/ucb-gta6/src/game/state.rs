@@ -17,9 +17,12 @@ use crate::controls;
 use crate::flight::{
     Flight, FrameAction, PauseSync, Waiting, after_state, pause_wanted, waiting_next,
 };
-use crate::game::carry::{self, Carry};
+use crate::game::hud::Hud;
 use crate::game::pause::{self, PauseFlags};
 use crate::game::player::PlayerPose;
+use crate::game::saves::SavesOff;
+use crate::game::stay::{self, Stay};
+use crate::game::stream_focus::StreamFocus;
 use crate::game::wndproc::Input;
 use crate::game::{addresses, camera, input_block, input_gate, player, wndproc};
 use crate::image::TitleImage;
@@ -42,9 +45,16 @@ enum Mode {
 
 pub struct ModState {
     image: TitleImage,
-    /// The character carried under the drone during the flight (the map
-    /// loads around them), given back at the end.
-    carry: Option<Carry>,
+    /// The character kept where they stood during the flight, given their place back at the
+    /// end if they moved.
+    stay: Option<Stay>,
+    /// The game's streaming focus, on the drone during a flight (found at the first frame).
+    focus: Option<StreamFocus>,
+    /// The game's HUD, off the screen during a flight.
+    hud: Option<Hud>,
+    /// The game's autosaves, refused during a flight.
+    saves: Option<SavesOff>,
+
     /// The `GetAsyncKeyState` filter is installed.
     gate_installed: bool,
     /// The game window's procedure is subclassed.
@@ -95,8 +105,6 @@ pub struct ModState {
     last_sys: Option<u8>,
     /// The signal screen while FPV mode starts.
     acquire: crate::signal::Acquire,
-    /// The game's own moves of the character beyond the hold radius, watched.
-    move_guard: crate::game::game_move::MoveGuard,
     /// Uncrashed closed after the minutes without FPV mode the player set.
     idle_close: crate::lifecycle::IdleClose,
     /// Uncrashed launched with the game, if the player asked for it.
@@ -108,7 +116,10 @@ impl ModState {
     pub fn new(image: TitleImage) -> Self {
         Self {
             image,
-            carry: None,
+            stay: None,
+            focus: None,
+            hud: None,
+            saves: None,
             gate_installed: false,
             window_hooked: false,
             prepared: false,
@@ -139,7 +150,6 @@ impl ModState {
             system_pause: crate::game::pause::SystemPause::default(),
             last_sys: None,
             acquire: crate::signal::Acquire::default(),
-            move_guard: crate::game::game_move::MoveGuard::default(),
             idle_close: crate::lifecycle::IdleClose::default(),
             launch_with_game: crate::lifecycle::LaunchWithGame::default(),
         }
@@ -152,6 +162,27 @@ impl ModState {
     /// Settings and bridge client; Uncrashed is only launched on the first request.
     fn prepare(&mut self) {
         self.prepared = true;
+        // SAFETY: `image` is this process's game image; its code is only read here.
+        unsafe {
+            self.focus = StreamFocus::find(&self.image);
+            self.hud = Hud::find(&self.image);
+            self.saves = SavesOff::find(&self.image);
+        }
+        if self.focus.is_none() {
+            tracing::error!(
+                "the game's streaming focus is not the expected code: the city will not load around the drone"
+            );
+        }
+        if self.hud.is_none() {
+            tracing::warn!(
+                "the game's UI draw list is not the expected code: its HUD stays on screen in flight"
+            );
+        }
+        if self.saves.is_none() {
+            tracing::warn!(
+                "the game's autosave check is not the expected code: autosaves stay on in flight"
+            );
+        }
         if let Some(path) = config::path() {
             self.settings = config::load(&path);
         }
@@ -649,23 +680,21 @@ impl ModState {
 
     fn enter(&mut self, p: &PlayerPose) {
         let flight = Flight::start(p);
-        carry::forget_checks();
+        stay::forget_pending();
         // SAFETY: game thread; the image's local-character global.
-        self.carry = unsafe { Carry::start(self.slot(), *p) };
-        if self.carry.is_none() {
-            tracing::warn!("character not carried: the map may not load around the drone");
+        self.stay = unsafe { Stay::start(self.slot(), *p) };
+        if self.stay.is_none() {
+            tracing::warn!("no character to keep in place");
         }
-        self.move_guard = crate::game::game_move::MoveGuard::default();
-        if let Some(carry) = self.carry.as_mut() {
-            // SAFETY: game thread; the character `Carry::start` just read from the global.
-            let m = unsafe { crate::game::game_move::GameMove::of(carry.ped(), &self.image) };
-            if m.is_some() {
-                tracing::warn!(target: "focus", "game move: the character follows the drone through the game's own set position");
-            } else {
+        if let Some(stay) = self.stay.as_mut() {
+            // SAFETY: game thread; the character `Stay::start` just read from the global.
+            let m = unsafe { crate::game::game_move::GameMove::of(stay.ped(), &self.image) };
+            if m.is_none() {
                 tracing::warn!(target: "focus", "game move: the character's table is not the expected one, raw writes kept");
             }
-            carry.use_game_move(m);
+            stay.use_game_move(m);
         }
+
         input_block::set(true);
         input_gate::set_flying(true);
         // the client itself took Uncrashed out of pause at takeoff
@@ -687,6 +716,16 @@ impl ModState {
         if let FrameAction::Leave(why) = after_state(true, &bridge.state()) {
             self.leave(Some(why));
             return;
+        }
+        // SAFETY: game thread (the frame hook).
+        unsafe {
+            if let Some(saves) = self.saves.as_mut() {
+                saves.hold_off();
+            }
+            if let Some(hud) = self.hud.as_mut() {
+                hud.hide(Instant::now());
+                self.perf.set("hud hidden", hud.hidden() as f64);
+            }
         }
         // SAFETY: `image` is this process's game image.
         let flags = unsafe { PauseFlags::read(&self.image) };
@@ -784,8 +823,7 @@ impl ModState {
             }));
         }
         let Some(s) = self.last_drone else { return };
-        let anchor = flight.absolute_anchor();
-        let drone = crate::adapter::unreal_to_game(&anchor, s.pos_cm, s.rot_xyzw).position_m;
+        let (drone, drone_vel) = flight.drone_motion(&s);
         self.dev.drone_state(
             glam::DVec3::from_array(s.vel_cm_s.map(f64::from)) / 100.0,
             s.sim_time_s,
@@ -798,44 +836,32 @@ impl ModState {
             ..s
         };
         camera::write_camera_in_cell(frame, &flight.camera(&view, aspect), flight.cell);
-        let game_moves_far = self
-            .carry
-            .as_ref()
-            .is_some_and(Carry::moves_through_the_game)
-            && self.move_guard.lifts_the_radius();
-        let radius = (!game_moves_far).then_some(crate::flight::HOLD_RADIUS_M);
-        let mut hidden = flight.hidden_absolute_within(&s, radius);
-        // SAFETY: the image's local-character global, read on the game thread.
-        let ped = unsafe { self.slot().read_volatile() };
-        if let Some(carry) = self.carry.as_ref() {
-            let home = camera::cell_offset(carry.takeoff.cell)
-                + carry.takeoff.feet
-                + glam::DVec3::Z * player::FEET_BELOW_CENTER_M;
-            self.dev.in_flight(crate::game::dev::InFlight {
-                drone,
-                held: hidden,
-                home,
-                ped,
-                cell: carry.takeoff.cell,
-            });
+        if let Some(focus) = self.focus.as_mut() {
+            // SAFETY: game thread (the frame hook).
+            unsafe {
+                focus.follow(drone, drone_vel);
+                self.perf.set("focus mode", f64::from(focus.mode()));
+            }
         }
         let slot = self.slot();
-        if let Some(carry) = self.carry.as_mut() {
-            // where the game put them since the last hold (it streams around them)
+        // SAFETY: the image's local-character global, read on the game thread.
+        let ped = unsafe { slot.read_volatile() };
+        if let Some(stay) = self.stay.as_mut() {
+            // where the character is now, put back if they went away
             // SAFETY: game thread; the image's local-character global.
-            let drift = unsafe { carry.drift(slot) };
-            if let Some(d) = drift {
+            let moved = unsafe { stay.keep(slot) };
+            if let Some(d) = moved {
                 self.perf.peak("ped moved xy m", d.truncate().length());
                 self.perf.peak("ped fell m", -d.z);
             }
-            if carry.moves_through_the_game()
-                && self.move_guard.frame(drift.map(|d| d.truncate().length()))
-            {
-                tracing::warn!(target: "focus", "game move: pulled back {} frames in a row, held within the radius again", crate::game::game_move::PULL_BACKS_TO_STOP);
-                hidden = flight.hidden_absolute(&s);
-            }
-            // SAFETY: game thread; the image's local-character global.
-            unsafe { carry.hold(slot, hidden) };
+            self.perf.set("ped put back", f64::from(stay.put_backs()));
+            self.dev.in_flight(crate::game::dev::InFlight {
+                drone,
+                character: stay.home() + moved.unwrap_or_default(),
+                home: stay.home(),
+                ped,
+                cell: stay.takeoff.cell,
+            });
         }
     }
 
@@ -845,6 +871,7 @@ impl ModState {
             b.set_controls(None);
             b.send(Request::Land);
         }
+        self.give_back_game();
         self.give_back_player();
         input_block::set(false);
         input_gate::set_flying(false);
@@ -1066,15 +1093,32 @@ impl ModState {
         if let Some(b) = &self.bridge {
             b.send(Request::Land);
         }
+        self.give_back_game();
         self.give_back_player();
+    }
+
+    /// The game's streaming focus, HUD and autosaves as they were before the flight.
+    fn give_back_game(&mut self) {
+        // SAFETY: game thread (the frame hook).
+        unsafe {
+            if let Some(focus) = self.focus.as_mut() {
+                focus.release();
+            }
+            if let Some(hud) = self.hud.as_mut() {
+                hud.show();
+            }
+            if let Some(saves) = self.saves.as_mut() {
+                saves.give_back();
+            }
+        }
     }
 
     /// Gives the character their takeoff place back (as soon as they are
     /// there, then verified by the frame hook, even if the mod is disabled).
     fn give_back_player(&mut self) {
-        if let Some(carry) = self.carry.take() {
+        if let Some(stay) = self.stay.take() {
             // SAFETY: game thread; the image's local-character global.
-            unsafe { carry::give_back(carry, self.slot() as usize) };
+            unsafe { stay::give_back(stay, self.slot() as usize) };
         }
     }
 }
@@ -1125,7 +1169,7 @@ pub fn guarded(state: &mut Option<ModState>, work: impl FnOnce(&mut ModState)) {
         return;
     };
     if catch_unwind(AssertUnwindSafe(|| work(current))).is_err() {
-        // the character first: they must not stay under the ground
+        // the game first: its focus, HUD, autosaves and the character as they were
         if let Some(current) = state.as_mut()
             && catch_unwind(AssertUnwindSafe(|| current.emergency())).is_err()
         {

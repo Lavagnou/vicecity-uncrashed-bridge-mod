@@ -21,7 +21,7 @@ extern "C" fn on_publish(frame: *mut u8) {
     crate::bridge::frame_seen();
     // the character handed back after a flight, even with the mod disabled by a panic
     // SAFETY: game thread.
-    unsafe { crate::game::carry::service() };
+    unsafe { crate::game::stay::service() };
     // never wait on the game thread
     let Ok(mut state) = MOD.try_lock() else {
         return;

@@ -62,6 +62,32 @@ impl TitleImage {
         self.base + offset as usize
     }
 
+    /// Whether the image holds `bytes` at `preferred_va`, as mapped now (the code the mod is
+    /// about to call or rely on: another game build has other bytes there). `false` outside
+    /// the image.
+    ///
+    /// # Safety
+    /// The image is mapped and readable from `base` for `size` bytes.
+    #[must_use]
+    pub unsafe fn holds(&self, preferred_va: u64, bytes: &[u8]) -> bool {
+        let Some(offset) = preferred_va
+            .checked_sub(PREFERRED_BASE)
+            .and_then(|o| usize::try_from(o).ok())
+        else {
+            return false;
+        };
+        if offset
+            .checked_add(bytes.len())
+            .is_none_or(|end| end > self.size)
+        {
+            return false;
+        }
+        // SAFETY: within the mapped image (checked above, caller's contract).
+        let here =
+            unsafe { std::slice::from_raw_parts((self.base + offset) as *const u8, bytes.len()) };
+        here == bytes
+    }
+
     /// The game image among the modules loaded in this process: a
     /// `darner-image-*.dll` or `larp-image-*.dll` whose preferred base is
     /// `0x140000000` (the launcher's other images have `0x180000000`).
@@ -116,6 +142,28 @@ pub fn title_image_of(base: usize, path: &std::path::Path) -> Option<TitleImage>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The code at a VA is compared byte for byte; nothing past the image is read.
+    #[test]
+    fn holds_the_expected_code() {
+        let mut mem = vec![0u8; 0x100];
+        mem[0x40..0x44].copy_from_slice(&[0xc7, 0x05, 0xb6, 0x6f]);
+        let image = TitleImage {
+            base: mem.as_ptr() as usize,
+            size: mem.len(),
+        };
+        let va = PREFERRED_BASE + 0x40;
+        assert!(unsafe { image.holds(va, &[0xc7, 0x05, 0xb6, 0x6f]) });
+        assert!(!unsafe { image.holds(va, &[0xc7, 0x05, 0xb6, 0x70]) });
+        assert!(
+            !unsafe { image.holds(PREFERRED_BASE + 0xfe, &[0, 0, 0]) },
+            "past the end"
+        );
+        assert!(
+            !unsafe { image.holds(PREFERRED_BASE - 1, &[0]) },
+            "before the start"
+        );
+    }
 
     /// Minimal MZ/PE32+ header: `e_lfanew` at 0x80, signature, 20-byte COFF
     /// header, PE32+ optional header (magic 0x20B).

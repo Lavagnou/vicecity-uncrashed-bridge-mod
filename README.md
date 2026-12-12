@@ -178,15 +178,13 @@ turn it on if your PC runs both games at once with ease.
 
 ## Known issues
 
-- **GTA's HUD stays visible** under the OSD during flight (the minimap, button prompts, ...).
-  You can turn its elements off in GTA's display settings while you fly.
 - **The first takeoff takes time**, while Uncrashed starts. Use **Prepare Uncrashed** to start it
   in advance.
 - **A new version of Uncrashed or larp can break the mod** at any time (see the warning at the
   top). Check the [Releases page](../../releases) for a fixed version.
 - **Performance** depends a lot on your PC, since both games run at once.
-- While you fly, your hidden character is still in the game world: in rare cases, a mission or a
-  scene may still react to them.
+- While you fly, your character stands where you left them: people and traffic around them go on
+  as usual.
 
 ## Troubleshooting
 

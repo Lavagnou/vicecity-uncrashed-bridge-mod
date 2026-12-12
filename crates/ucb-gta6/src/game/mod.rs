@@ -7,13 +7,13 @@ pub mod bounds;
 #[cfg(feature = "dev-probes")]
 pub mod bounds_probe;
 pub mod camera;
-pub mod carry;
 pub mod collision;
 pub mod dev;
 #[cfg(feature = "dev-probes")]
 pub mod focus_probe;
 pub mod frame;
 pub mod game_move;
+pub mod hud;
 pub mod input_block;
 pub mod input_gate;
 pub mod keepalive;
@@ -25,10 +25,13 @@ pub mod ped_probe;
 pub mod player;
 #[cfg(feature = "dev-probes")]
 pub mod read_trace;
+pub mod saves;
 pub mod sdl_pads;
 #[cfg(feature = "dev-probes")]
 pub mod settings_diff;
 pub mod state;
+pub mod stay;
+pub mod stream_focus;
 pub mod wndproc;
 pub mod xinput;
 

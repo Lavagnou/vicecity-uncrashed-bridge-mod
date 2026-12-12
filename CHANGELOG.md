@@ -2,6 +2,17 @@
 
 ## 0.2.0 — unreleased
 
+- **Your character stays where they stood**: GTA now loads the city around the drone itself
+  (its own streaming focus), so the character is no longer moved under the ground below the
+  drone. Nothing the drone flies over can reach them any more: no drowning over water, no
+  mission marker, cutscene or new area set off, no story progress. They stay visible: fly
+  around them. If they are pushed or fall, they are put back.
+- **GTA's HUD is hidden in flight** (minimap, weapon, prompts): it no longer shows behind the
+  OSD, and comes back at landing.
+- **No autosave while flying**: GTA's autosaves are refused for as long as the FPV mode lasts and
+  allowed again as soon as it ends, so quitting the game always leaves your save as it was before
+  the flight. Nothing is written to disk.
+
 - **Analog video**: Settings tab, FPV view card, **Video**: Digital (the image as rendered) or
   Analog: noise, colour bleed, a soft picture and now and then a glitch (dashes, rows shifted,
   bands of colour), measured on Uncrashed's own analog video. Taken from Uncrashed at the first

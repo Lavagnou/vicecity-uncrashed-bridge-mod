@@ -198,8 +198,9 @@ The probes named below are in the developer's version only (`docs/dev-probes.md`
     interacting"), with the character in either cell form. In the two with larp's log,
     `larp_gpu::regions` logged an ERROR ("a window of title memory outside buffers is made
     partly over a buffer the GPU owns") within a second of the last frame; in the last one
-    the character had just been pulled back 224 m. The mod now keeps the hidden character
-    within 150 m of the takeoff (`flight::HOLD_RADIUS_M`).
+    the character had just been pulled back 224 m. The mod then kept the hidden character
+    within 150 m of the takeoff (until the game's own move, then the streaming focus of § 17
+    replaced hiding the character altogether).
   - Focus search (`game/focus_probe.rs`): about 40 globals of the image follow the
     character's position within 3 m on foot and in flight (copies), two follow the camera;
     none tells the streaming focus apart.
@@ -446,3 +447,46 @@ up at growing distances along X in the hangar, the values read through reflectio
 - `SetOverrideSignalStart`, `OverrideSignalStart` (0 in the hangar) and the controller's
   `VideoSignalLoss` (0) were not needed.
 
+## 17. Streaming focus (read 2026-12-12)
+
+The world (map models, static collisions, population) streams around a focus point. Global
+`0x14ab56f20`: `u32` mode (0: the player, 1: an entity, 2: a position), `u32` entity handle,
+then the position at +0x10 and a velocity at +0x20 (`f32 × 4` each).
+
+- `0x14275ff60` `SetFocusPosAndVel(const float4* pos, const float4* vel)`: writes mode 2 and the
+  two points (both 16-aligned). `0x145885500` `ClearFocus()`: writes mode 0. `0x14275ff10` sets
+  mode 1 from an entity.
+- `0x144f8c5c0` reads the focus point: the entity's position (cell + position within it,
+  converted to absolute) in modes 0 and 1, the stored position itself in mode 2. The stored
+  position is therefore **absolute** world metres, the same frame as the converted one.
+- Only start-up (`0x145ebac70`) and these functions write it; the game's scripts reach them
+  through their focus commands. The noclip-fpv-drone mod (same build) uses this focus to fly far
+  from the character; its published addresses were checked against this image's bytes.
+- The mod sets the focus to the drone (absolute position, velocity) on every flying frame and
+  clears it at landing and after a panic; the character stays at the takeoff (`stay.rs`).
+
+## 18. UI draw list (read 2026-12-12)
+
+Each frame the game draws the movie components of its UI draw list, in order.
+
+- List at `0x1474f76a8`: `{u32 capacity, u32 count, Component** items}`, lock at `0x1474f7688`
+  (recursive: `0x140004b40` enter, `0x144d9dab0` leave).
+- `0x14102d7c0` `Register(component, u8 flag)` and `0x14102d8e0` `Unregister(component)` take
+  the lock themselves (the unregister's first instructions pin the lock and the count).
+- A movie component (208 bytes, class `0x1461b4fa0`, pinned by its constructor `0x1419c36e0`):
+  name (`char*`, "hud", "minimap"...) at +184, the flag it is registered with (`u8`) at +205.
+- Taking "hud" and "minimap" off the list hides GTA's HUD; the game registers them again when
+  that part of its UI comes back, so the mod checks twice a second. Same data as the
+  noclip-fpv-drone mod, checked in this image.
+
+## 19. Autosaves (read 2026-12-12)
+
+- The autosave command's handler (`0x144461180`, its 64-bit hash `0xc558fb942845f764` in its
+  bytes) calls `0x1444817f0`: refused if a save is busy, if the profile's byte at +0x410 is not
+  1, or if the byte `0x149df77c0` is non-zero; otherwise it queues the save (`0x1428bb500`,
+  called from nowhere else in code).
+- `0x149df77c0` ("saving off") is set by the game in some failure paths and read by the
+  save-menu check `0x1406ae8c0` and two more script commands (hashes `0x91c7dc428878e14f`, which
+  returns it, and `0x84760ffbba83e5af`, which checks it first).
+- The mod sets it on every flying frame and gives back the value it found at takeoff when the
+  flight ends or after a panic: autosaves asked during a flight are refused, none is written.

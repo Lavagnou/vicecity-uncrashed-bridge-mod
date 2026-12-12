@@ -59,7 +59,8 @@ GTA VI (larp)                                   Uncrashed (Steam)
 | Flight on GTA's side | `crates/ucb-gta6/src/flight.rs`, `game/state.rs` |
 | Camera, lens | `crates/ucb-gta6/src/game/camera.rs`, `view.rs`, `shaders/lens.hlsl` |
 | GTA's collisions | `crates/ucb-gta6/src/world/`, `game/bounds.rs` |
-| Character hiding | `crates/ucb-gta6/src/game/carry.rs`, `game/game_move.rs` |
+| Character kept home, world streamed around the drone | `crates/ucb-gta6/src/game/stay.rs`, `game/stream_focus.rs`, `game/game_move.rs` |
+| GTA's HUD and autosaves during a flight | `crates/ucb-gta6/src/game/hud.rs`, `game/saves.rs` |
 | Flight on Uncrashed's side | `crates/ucb-uncrashed/src/session.rs`, `drone.rs`, `city.rs` |
 | Game addresses and research | `docs/re-notes.md` |
 | Developer's tools | `docs/dev-probes.md` |
