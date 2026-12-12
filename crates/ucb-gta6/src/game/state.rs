@@ -305,21 +305,11 @@ impl ModState {
         } else if let Some(want) = self.wanted(focused) {
             self.request(want);
         }
-        if matches!(self.mode, Mode::Ground)
-            && let Some(p) = player
-        {
+        if matches!(self.mode, Mode::Ground) && player.is_some() {
             // SAFETY: the image's local-character global, read on the game thread.
             let ped = unsafe { self.slot().read_volatile() };
-            self.dev.on_foot(
-                &self.image,
-                crate::game::dev::OnFoot {
-                    absolute: camera::cell_offset(p.cell)
-                        + p.feet
-                        + glam::DVec3::Z * player::FEET_BELOW_CENTER_M,
-                    cell: p.cell,
-                    ped,
-                },
-            );
+            self.dev
+                .on_foot(&self.image, crate::game::dev::OnFoot { ped });
         }
         let waiting_notice = match self.mode {
             Mode::Ground => None,
@@ -810,6 +800,7 @@ impl ModState {
             let started = Instant::now();
             let poses = cache.poses();
             self.perf.add("poses", started.elapsed());
+            self.perf.add("city copy", cache.take_copy_time());
             self.perf.set("statics", city.statics.len() as f64);
             self.perf.set("objects", poses.len() as f64);
             self.perf
@@ -844,8 +835,6 @@ impl ModState {
             }
         }
         let slot = self.slot();
-        // SAFETY: the image's local-character global, read on the game thread.
-        let ped = unsafe { slot.read_volatile() };
         if let Some(stay) = self.stay.as_mut() {
             // where the character is now, put back if they went away
             // SAFETY: game thread; the image's local-character global.
@@ -855,13 +844,6 @@ impl ModState {
                 self.perf.peak("ped fell m", -d.z);
             }
             self.perf.set("ped put back", f64::from(stay.put_backs()));
-            self.dev.in_flight(crate::game::dev::InFlight {
-                drone,
-                character: stay.home() + moved.unwrap_or_default(),
-                home: stay.home(),
-                ped,
-                cell: stay.takeoff.cell,
-            });
         }
     }
 

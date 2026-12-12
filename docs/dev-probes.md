@@ -13,7 +13,7 @@ addresses and structures after an update; what they teach goes to `docs/re-notes
 ```
 
 The probes then wait for a `ucb-gta6-probe.txt` file next to the mod
-(`%LOCALAPPDATA%\CNF-Larp\mods\`): its presence turns on the first two below, its lines the
+(`%LOCALAPPDATA%\CNF-Larp\mods\`): its presence turns on the first one below, its lines the
 others. Their findings go to the mod's log (`%LOCALAPPDATA%\CNF-Larp\logs\ucb-gta6-*.log`),
 under the targets named. Checks: `cargo test --workspace --features
 ucb-gta6/dev-probes,ucb-uncrashed/dev-probes` and the same `cargo clippy` (both builds are
@@ -22,8 +22,7 @@ checked).
 | Probe | Enabled by | What it does | Log target |
 |---|---|---|---|
 | Collision probe (`game/bounds_probe.rs`) | the file | When the drone is hit, every collision bound near it: kind, type byte, boxes, first bytes of its primitives. | `probe` |
-| Focus and copies search (`game/focus_probe.rs`, `game/ped_probe.rs`) | the file | On foot, the image's globals and the copies of the character's position that follow them; in flight, which of them stay at the takeoff. | `focus` |
-| Readers' trace (`game/read_trace.rs`) | line `trace-readers` | Once per session, 10 s on foot: hardware data breakpoints on every thread for 5 s on the character's position and its copies; every instruction touching them, with its thread. The game slows down meanwhile. | `trace` |
+| Readers' trace (`game/read_trace.rs`) | line `trace-readers` | (How the game's own "set position" was found.) Once per session, 10 s on foot: hardware data breakpoints on every thread for 5 s on the character's position and its copies; every instruction touching them, with its thread. The game slows down meanwhile. | `trace` |
 | Settings diff (`game/settings_diff.rs`) | line `settings-diff` | Once on foot, for 6 minutes: the bytes of the image's writable data that only take two values, each held 0.7 s or more (a player's toggle). Every flip and its change times (ms) in `logs\ucb-gta6-settings-diff.txt`, rewritten every 30 s. | `settings` |
 
 Settings diff protocol: one action every 10 s or so (an option set then put back, a mode

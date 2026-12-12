@@ -29,12 +29,6 @@ pub const REPORT_TOP: usize = 80;
 /// Change times kept per byte.
 const TIMES_KEPT: usize = 128;
 
-/// The probe file asks for it with a `settings-diff` line.
-#[must_use]
-pub fn wanted(probe_text: &str) -> bool {
-    probe_text.lines().any(|l| l.trim() == "settings-diff")
-}
-
 #[derive(Clone, Debug)]
 struct Track {
     /// The value before the first change, then the other one.
@@ -351,12 +345,6 @@ pub fn poll(image: &crate::image::TitleImage) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_on_when_asked_for() {
-        assert!(wanted("collision probe on\nsettings-diff\n"));
-        assert!(!wanted("collision probe on\n"));
-    }
 
     /// The option's byte (toggled every 3 s) stands out; a counter, a per-snapshot flag and
     /// a byte taking three values drop out.

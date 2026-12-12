@@ -201,11 +201,13 @@ The probes named below are in the developer's version only (`docs/dev-probes.md`
     the character had just been pulled back 224 m. The mod then kept the hidden character
     within 150 m of the takeoff (until the game's own move, then the streaming focus of § 17
     replaced hiding the character altogether).
-  - Focus search (`game/focus_probe.rs`): about 40 globals of the image follow the
+  - Focus search (`game/focus_probe.rs`, removed on 2026-12-12 once the focus of § 17 was
+    found; in the git history): about 40 globals of the image follow the
     character's position within 3 m on foot and in flight (copies), two follow the camera;
     none tells the streaming focus apart.
-  - Character copies search (`game/ped_probe.rs`, probe file): the copies of the character's
-    position in their structure and one pointer away that follow them on foot; in flight,
+  - Character copies search (`game/ped_probe.rs`, probe file; removed with the focus
+    search): the copies of the character's position in their structure and one pointer away
+    that follow them on foot; in flight,
     those that stay at the takeoff while the mod holds the character elsewhere are the ones
     the game may put them back at (presumably their physics).
   - Experiment (`game/ped_experiment.rs`, probe file; removed once the game's own move worked,

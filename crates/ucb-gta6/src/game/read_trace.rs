@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Dev-only trace (a `trace-readers` line in the probe file): which of the game's instructions
-//! touch the character's position and its copies (`docs/re-notes.md` § 8), to find the code
-//! that decides where the world is streamed. Once per session, on foot: hardware data
-//! breakpoints (debug registers) on every thread of the process for [`TRACE_FOR`], counted by
-//! a vectored exception handler that never allocates; then the counts are logged (target
-//! `trace`) as VAs of the title image. A data breakpoint traps after the instruction: each
-//! address logged is the instruction that follows the access.
+//! touch the character's position and its copies (`docs/re-notes.md` § 8). It found the
+//! game's own "set position"; kept to find the code behind a field again. Once per session, on
+//! foot: hardware data breakpoints (debug registers) on every thread of the process for
+//! [`TRACE_FOR`], counted by a vectored exception handler that never allocates; then the counts
+//! are logged (target `trace`) as VAs of the title image. A data breakpoint traps after the
+//! instruction: each address logged is the instruction that follows the access.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -17,16 +17,10 @@ pub const ON_FOOT_FIRST: Duration = Duration::from_secs(10);
 /// Instructions listed per watched place.
 pub const REPORT_TOP: usize = 600;
 
-/// The probe file's text asks for the trace.
-#[must_use]
-pub fn wanted(probe_text: &str) -> bool {
-    probe_text.lines().any(|l| l.trim() == "trace-readers")
-}
-
 /// The places watched, from the character: own position, then the three copies (pointer
 /// offset in the character, field in the structure it points to).
 pub const COPIES: [(usize, usize); 3] = [(0x28, 0x190), (0x38, 0x80), (0xf0, 0x0)];
-/// The character's own position (`carry::PED_POSITION`).
+/// The character's own position (`stay::PED_POSITION`).
 pub const OWN: usize = 0x70;
 
 /// DR7 for up to four 8-byte read/write watches (slots 0..n).
@@ -328,14 +322,6 @@ fn set_all(places: &[usize], dr7: u64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn asked_for_by_a_line() {
-        assert!(wanted("collision probe on\ntrace-readers\n"));
-        assert!(!wanted(
-            "collision probe on: delete this file to turn it off"
-        ));
-    }
 
     #[test]
     fn dr7_enables_8_byte_read_write_watches() {

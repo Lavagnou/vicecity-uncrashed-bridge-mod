@@ -9,8 +9,6 @@ pub mod bounds_probe;
 pub mod camera;
 pub mod collision;
 pub mod dev;
-#[cfg(feature = "dev-probes")]
-pub mod focus_probe;
 pub mod frame;
 pub mod game_move;
 pub mod hud;
@@ -20,8 +18,6 @@ pub mod keepalive;
 pub mod level;
 pub mod own;
 pub mod pause;
-#[cfg(feature = "dev-probes")]
-pub mod ped_probe;
 pub mod player;
 #[cfg(feature = "dev-probes")]
 pub mod read_trace;
