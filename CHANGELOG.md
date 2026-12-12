@@ -14,6 +14,13 @@
 - **No autosave while flying**: GTA's autosaves are refused for as long as the FPV mode lasts and
   allowed again as soon as it ends, so quitting the game always leaves your save as it was before
   the flight. Nothing is written to disk.
+- **Uncrashed started and closed for you** (Settings tab, **Uncrashed in the background**, both
+  off by default):
+  - **Launch with GTA**: Uncrashed starts in the background as soon as your game is loaded, so
+    your first takeoff is instant.
+  - **Close after a while**: Uncrashed closes by itself after the number of minutes you choose
+    without FPV mode, to get its memory back; it starts again at your next flight.
+  - And **Close Uncrashed** in the Flight tab closes it right away.
 - **Updates tab**: what's new in each version, and an **Update available** badge at the top of
   the menu when a newer one is out, with a button that opens the releases page. The mod asks
   GitHub for its releases once per game session (nothing else is sent) and never downloads or
@@ -69,9 +76,6 @@
   type (a RadioMaster TX15's throttle was missed).
 - **The drone is silent while Uncrashed is paused**: after the FPV mode stopped, its motors could
   be heard for as long as Uncrashed stayed open.
-- **Close Uncrashed** from the Flight tab, to get its memory back.
-- Settings tab, **Uncrashed in the background**: close it after a number of minutes without FPV
-  mode, and launch it with GTA (both off by default).
 
 ## 0.1.0 — first public version
 
