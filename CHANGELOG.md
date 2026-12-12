@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **GTA's HUD always comes back after a flight**: GTA draws several pieces of its HUD under
+  the same name, and only one of each came back at landing, so the HUD could stay missing
+  until the game was restarted. Every piece hidden in flight is now put back.
+
 ## 0.2.0 — 2026-12-12
 
 - **Your character stays where they stood**: GTA now loads the city around the drone itself

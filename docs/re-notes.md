@@ -477,6 +477,8 @@ Each frame the game draws the movie components of its UI draw list, in order.
   the lock themselves (the unregister's first instructions pin the lock and the count).
 - A movie component (208 bytes, class `0x1461b4fa0`, pinned by its constructor `0x1419c36e0`):
   name (`char*`, "hud", "minimap"...) at +184, the flag it is registered with (`u8`) at +205.
+- The game draws several components under one name (in game 2026-12-12: four "hud" and two
+  "minimap" on the list at once); each one hidden must be registered again at landing.
 - Taking "hud" and "minimap" off the list hides GTA's HUD; the game registers them again when
   that part of its UI comes back, so the mod checks twice a second. Same data as the
   noclip-fpv-drone mod, checked in this image.

@@ -207,27 +207,18 @@ impl Hud {
         unsafe {
             (self.enter)(self.lock);
             let listed = self.listed();
-            // which come back: per name the newest hidden (after a load the game made new
-            // components, the old may be freed), still that component, not already listed
-            let mut names: Vec<String> = Vec::new();
-            let mut back = vec![false; self.hidden.len()];
-            for (k, h) in self.hidden.iter().enumerate().rev() {
-                if names.contains(&h.name) {
-                    continue;
-                }
-                names.push(h.name.clone());
+            // every one hidden comes back (the game draws several under one name: four "hud",
+            // two "minimap"), if it is still that component and the game did not put it back
+            for h in self.hidden.drain(..) {
                 let same = (h.component as *const usize).read_volatile() == self.vtable
                     && c_name(((h.component + UI_COMPONENT_NAME) as *const usize).read()) == h.name;
-                let listed_already = listed
-                    .iter()
-                    .any(|(c, n)| *c == h.component || *n == h.name);
-                back[k] = same && !listed_already;
-            }
-            // in the order they were hidden (the game's drawing order)
-            for (h, back) in self.hidden.drain(..).zip(back) {
-                if back {
+                let listed_already = listed.iter().any(|(c, _)| *c == h.component);
+                if same && !listed_already {
                     (self.register)(h.component, h.flag);
                     tracing::info!(target: "hud", "game UI \"{}\" shown again", h.name);
+                } else {
+                    tracing::warn!(target: "hud", "game UI \"{}\" not shown again: {}", h.name,
+                        if same { "already back" } else { "no longer that component" });
                 }
             }
             (self.leave)(self.lock);
@@ -393,30 +384,66 @@ mod tests {
         assert!(REGISTERED.lock().unwrap().is_empty());
     }
 
-    /// At landing, a hidden address that now holds another component is left alone, and a
-    /// name is registered once: the newest component hidden under it (the game made it after a
-    /// load; the older one may be freed).
+    /// At landing, every component hidden comes back, even several under one name (the game
+    /// draws four "hud" and two "minimap" at once: 2026-12-12 log), and a hidden address that
+    /// now holds another component is left alone.
     #[test]
-    fn show_checks_the_name_and_registers_each_once() {
+    fn show_registers_every_hidden_component() {
         let _one = SERIAL.lock().unwrap();
-        let old_hud = component(b"hud ", 0);
-        let new_hud = component(b"hud ", 1);
-        let mut map_c = component(b"minimap ", 0);
+        let huds: Vec<_> = (0..4).map(|i| component(b"hud\0", i)).collect();
+        let maps: Vec<_> = (0..2).map(|_| component(b"minimap\0", 0)).collect();
+        let mut gone = component(b"minimap\0", 0);
         let at = |c: &[u8; 208]| c.as_ptr() as usize;
-        start(&[at(&old_hud), at(&map_c)]);
+        start(&[
+            at(&huds[0]),
+            at(&huds[1]),
+            at(&maps[0]),
+            at(&huds[2]),
+            at(&maps[1]),
+            at(&huds[3]),
+            at(&gone),
+        ]);
         let mut h = hud();
-        let t0 = Instant::now();
-        unsafe { h.hide(t0) };
-        unsafe { register(at(&new_hud), 1) };
-        unsafe { h.hide(t0 + CHECK_EVERY) };
-        assert_eq!(h.hidden(), 3);
-        // the minimap's memory now holds another screen
-        static OTHER: &[u8] = b"pause_menu ";
-        map_c[UI_COMPONENT_NAME..UI_COMPONENT_NAME + 8]
+        unsafe { h.hide(Instant::now()) };
+        assert_eq!(h.hidden(), 7);
+        assert!(ITEMS.lock().unwrap().is_empty());
+        // that minimap's memory now holds another screen
+        static OTHER: &[u8] = b"pause_menu\0";
+        gone[UI_COMPONENT_NAME..UI_COMPONENT_NAME + 8]
             .copy_from_slice(&(OTHER.as_ptr() as usize).to_le_bytes());
         REGISTERED.lock().unwrap().clear();
         unsafe { h.show() };
-        assert_eq!(*REGISTERED.lock().unwrap(), vec![(at(&new_hud), 1)]);
+        assert_eq!(
+            *REGISTERED.lock().unwrap(),
+            vec![
+                (at(&huds[0]), 0),
+                (at(&huds[1]), 1),
+                (at(&maps[0]), 0),
+                (at(&huds[2]), 2),
+                (at(&maps[1]), 0),
+                (at(&huds[3]), 3),
+            ],
+            "all of them, in the order hidden"
+        );
+        assert_eq!(h.hidden(), 0);
+        assert_eq!(*LOCKS.lock().unwrap(), 0);
+    }
+
+    /// A component the game put back itself before landing is not registered twice, while the
+    /// other one under its name still comes back.
+    #[test]
+    fn show_skips_only_the_component_already_back() {
+        let _one = SERIAL.lock().unwrap();
+        let a = component(b"hud\0", 0);
+        let b = component(b"hud\0", 0);
+        let at = |c: &[u8; 208]| c.as_ptr() as usize;
+        start(&[at(&a), at(&b)]);
+        let mut h = hud();
+        unsafe { h.hide(Instant::now()) };
+        unsafe { register(at(&a), 0) };
+        REGISTERED.lock().unwrap().clear();
+        unsafe { h.show() };
+        assert_eq!(*REGISTERED.lock().unwrap(), vec![(at(&b), 0)]);
     }
 
     #[test]
