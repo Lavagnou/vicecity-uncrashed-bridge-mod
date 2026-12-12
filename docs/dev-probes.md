@@ -12,9 +12,12 @@ addresses and structures after an update; what they teach goes to `docs/re-notes
 & .\tools\install.ps1        # released version, to go back
 ```
 
+`<larp>` below is the larp folder: `%LOCALAPPDATA%\CNF-Larp` for the CNF build (the default
+of `install.ps1`), `%LOCALAPPDATA%\CNF-Larp-Community` for LarpCity (`-Larp <folder>`).
+
 The probes then wait for a `ucb-gta6-probe.txt` file next to the mod
-(`%LOCALAPPDATA%\CNF-Larp\mods\`): its presence turns on the first one below, its lines the
-others. Their findings go to the mod's log (`%LOCALAPPDATA%\CNF-Larp\logs\ucb-gta6-*.log`),
+(`<larp>\mods\`): its presence turns on the first one below, its lines the
+others. Their findings go to the mod's log (`<larp>\logs\ucb-gta6-*.log`),
 under the targets named. Checks: `cargo test --workspace --features
 ucb-gta6/dev-probes,ucb-uncrashed/dev-probes` and the same `cargo clippy` (both builds are
 checked).
@@ -34,7 +37,7 @@ those times.
 ## Developer's version of the bridge
 
 Built by the same `-Dev`. Each tool waits for its file next to the bridge
-(`%LOCALAPPDATA%\CNF-Larp\mods\ucb\`, or `target\release\` with `ucb-bench`) and writes there.
+(`<larp>\mods\ucb\`, or `target\release\` with `ucb-bench`) and writes there.
 
 | Tool | Enabled by | What it does |
 |---|---|---|
@@ -48,7 +51,7 @@ Built by the same `-Dev`. Each tool waits for its file next to the bridge
 
 ## Ghidra
 
-The game image is the largest file of `%LOCALAPPDATA%\CNF-Larp\cache\images\`. Needs Ghidra
+The game image is the largest file of `<larp>\cache\images\`. Needs Ghidra
 (`GHIDRA_INSTALL_DIR`) and a JDK (`JAVA_HOME`, or `java` on the path).
 
 ```powershell

@@ -32,6 +32,8 @@ use crate::view::{self, LensPass, OsdFrame, ScreenContent};
 
 /// Duration of a transient message (error, end of flight).
 const NOTICE_FOR: Duration = Duration::from_secs(6);
+/// No camera frame for this long during a flight: a loading screen went by.
+const LOAD_GAP: Duration = Duration::from_secs(3);
 
 /// The mod's single state; `None`: not installed yet, or disabled.
 pub static MOD: Mutex<Option<ModState>> = Mutex::new(None);
@@ -54,6 +56,8 @@ pub struct ModState {
     hud: Option<Hud>,
     /// The game's autosaves, refused during a flight.
     saves: Option<SavesOff>,
+    /// The release notes and the update check (GitHub asked once per session).
+    updates: crate::update::Updates,
 
     /// The `GetAsyncKeyState` filter is installed.
     gate_installed: bool,
@@ -99,6 +103,8 @@ pub struct ModState {
     perf: crate::perf::Timings,
     /// When the last flight frame ran.
     last_frame: Option<Instant>,
+    /// A load is going on during the flight (no character, or frames stopped a while).
+    loading: bool,
     /// The game's system pause flag, held (it flickers in flight).
     system_pause: crate::game::pause::SystemPause,
     /// The system flag's value on the last flight frame.
@@ -120,6 +126,7 @@ impl ModState {
             focus: None,
             hud: None,
             saves: None,
+            updates: crate::update::Updates::new(),
             gate_installed: false,
             window_hooked: false,
             prepared: false,
@@ -147,6 +154,7 @@ impl ModState {
             dev: crate::game::dev::DevProbes::new(),
             perf: crate::perf::Timings::new(Instant::now()),
             last_frame: None,
+            loading: false,
             system_pause: crate::game::pause::SystemPause::default(),
             last_sys: None,
             acquire: crate::signal::Acquire::default(),
@@ -162,6 +170,7 @@ impl ModState {
     /// Settings and bridge client; Uncrashed is only launched on the first request.
     fn prepare(&mut self) {
         self.prepared = true;
+        self.updates.start();
         // SAFETY: `image` is this process's game image; its code is only read here.
         unsafe {
             self.focus = StreamFocus::find(&self.image);
@@ -549,6 +558,11 @@ impl ModState {
                 tracing::info!(device = ?d, added, "flight device chosen");
                 self.save();
             }
+            MenuAction::OpenReleases => crate::update::open_releases_page(),
+            MenuAction::DismissUpdate(v) => {
+                self.settings.update_dismissed = Some(v.to_string());
+                self.save();
+            }
             MenuAction::ReimportControls => {
                 let rc = crate::uncrashed_files::save_games().map(|s| s.join("RC"));
                 let device = self.settings.controls.device.clone();
@@ -670,7 +684,8 @@ impl ModState {
 
     fn enter(&mut self, p: &PlayerPose) {
         let flight = Flight::start(p);
-        stay::forget_pending();
+        self.last_frame = None;
+        self.loading = false;
         // SAFETY: game thread; the image's local-character global.
         self.stay = unsafe { Stay::start(self.slot(), *p) };
         if self.stay.is_none() {
@@ -700,6 +715,14 @@ impl ModState {
     }
 
     fn fly(&mut self, flight: Flight, frame: &mut [u8], player: Option<PlayerPose>, focused: bool) {
+        // a load (no character, or no frame for a while: a loading screen): the game streams
+        // where it wants and rebuilds its UI
+        let gap = self.last_frame.is_some_and(|t| t.elapsed() > LOAD_GAP);
+        if player.is_none() || gap {
+            self.game_loading();
+        } else if std::mem::take(&mut self.loading) {
+            tracing::info!("load over: the flight goes on");
+        }
         let Some(bridge) = self.bridge.as_ref() else {
             return;
         };
@@ -712,7 +735,9 @@ impl ModState {
             if let Some(saves) = self.saves.as_mut() {
                 saves.hold_off();
             }
-            if let Some(hud) = self.hud.as_mut() {
+            if let Some(hud) = self.hud.as_mut()
+                && !self.loading
+            {
                 hud.hide(Instant::now());
                 self.perf.set("hud hidden", hud.hidden() as f64);
             }
@@ -827,6 +852,9 @@ impl ModState {
             ..s
         };
         camera::write_camera_in_cell(frame, &flight.camera(&view, aspect), flight.cell);
+        if self.loading {
+            return;
+        }
         if let Some(focus) = self.focus.as_mut() {
             // SAFETY: game thread (the frame hook).
             unsafe {
@@ -838,12 +866,38 @@ impl ModState {
         if let Some(stay) = self.stay.as_mut() {
             // where the character is now, put back if they went away
             // SAFETY: game thread; the image's local-character global.
-            let moved = unsafe { stay.keep(slot) };
-            if let Some(d) = moved {
-                self.perf.peak("ped moved xy m", d.truncate().length());
-                self.perf.peak("ped fell m", -d.z);
+            match unsafe { stay.keep(slot) } {
+                stay::Watch::Home(d) => {
+                    self.perf.peak("ped moved xy m", d.truncate().length());
+                    self.perf.peak("ped fell m", -d.z);
+                    self.perf.set("ped put back", f64::from(stay.put_backs()));
+                }
+                stay::Watch::Absent => {}
+                w => {
+                    // a respawn, a save loaded, a mission: the game wants its character back
+                    tracing::info!(?w, "the game moved the character: flight ended");
+                    self.leave(Some("GTA moved your character: flight ended"));
+                }
             }
-            self.perf.set("ped put back", f64::from(stay.put_backs()));
+        }
+    }
+
+    /// A load during the flight: the game's own streaming and UI back to it (the HUD's old
+    /// components are forgotten, never registered again: the game builds new ones). Once per
+    /// load.
+    fn game_loading(&mut self) {
+        if std::mem::replace(&mut self.loading, true) {
+            return;
+        }
+        tracing::info!("load during the flight: streaming and HUD left to the game");
+        // SAFETY: game thread (the frame hook).
+        unsafe {
+            if let Some(focus) = self.focus.as_mut() {
+                focus.release();
+            }
+        }
+        if let Some(hud) = self.hud.as_mut() {
+            hud.forget();
         }
     }
 
@@ -931,6 +985,8 @@ impl ModState {
             Vec::new()
         };
         let pads = &pads;
+        let updates = self.updates.view().clone();
+        let updates = &updates;
         let menu_model = &mut self.menu;
         let mut actions = Vec::new();
         let draw_menu = menu_model.open;
@@ -951,6 +1007,7 @@ impl ModState {
                                 drones,
                                 presets,
                                 pads,
+                                updates,
                             },
                         );
                     })
@@ -1087,7 +1144,12 @@ impl ModState {
                 focus.release();
             }
             if let Some(hud) = self.hud.as_mut() {
-                hud.show();
+                // during a load the game builds its UI again: the old components are forgotten
+                if self.loading {
+                    hud.forget();
+                } else {
+                    hud.show();
+                }
             }
             if let Some(saves) = self.saves.as_mut() {
                 saves.give_back();
@@ -1095,8 +1157,8 @@ impl ModState {
         }
     }
 
-    /// Gives the character their takeoff place back (as soon as they are
-    /// there, then verified by the frame hook, even if the mod is disabled).
+    /// Gives the character their takeoff place back if they are there and moved (not during a
+    /// load, nor if the game placed them itself).
     fn give_back_player(&mut self) {
         if let Some(stay) = self.stay.take() {
             // SAFETY: game thread; the image's local-character global.

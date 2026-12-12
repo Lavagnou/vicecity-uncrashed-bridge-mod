@@ -338,6 +338,16 @@ fn boot() {
             &missing_message(&absent),
         );
     }
+    // the exe is decrypted and its imports bound by now: its file calls must go through the
+    // guard, or the mod would drive an Uncrashed free to write the player's files
+    protect_player_files("menu reached");
+    if !crate::save_guard::guards_main() {
+        return fail(
+            shared,
+            BridgeStatus::Incompatible,
+            "the protection of your Uncrashed files could not be set up: the mod does not drive this Uncrashed",
+        );
+    }
     unmute_unfocused(&session.ue);
     if osd_image_mode() {
         match main_window() {
@@ -373,8 +383,6 @@ fn boot() {
     }
     shared.header.set_message("");
     shared.header.set_status(BridgeStatus::ReflectionReady);
-    // modules loaded since the start
-    protect_player_files("menu reached");
     log!("ready");
 }
 

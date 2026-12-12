@@ -1236,7 +1236,12 @@ mod tests {
 
         /// A frame of one colour, in the `PRESENT` state like a swap chain frame.
         fn target_of(&mut self, color: [f32; 4]) -> ID3D12Resource {
-            let mut desc = texture_desc(u64::from(W), H, DXGI_FORMAT_R8G8B8A8_UNORM);
+            self.target_sized(color, [W, H])
+        }
+
+        /// A frame of one colour and `size`, in the `PRESENT` state.
+        fn target_sized(&mut self, color: [f32; 4], [w, h]: [u32; 2]) -> ID3D12Resource {
+            let mut desc = texture_desc(u64::from(w), h, DXGI_FORMAT_R8G8B8A8_UNORM);
             desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
             let target = committed(
                 &self.device,
@@ -1331,7 +1336,12 @@ mod tests {
 
         /// The RGBA pixels of `target`.
         fn read(&mut self, target: &ID3D12Resource) -> Vec<[u8; 4]> {
-            let pitch = (W * 4).next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+            self.read_sized(target, [W, H])
+        }
+
+        /// The RGBA pixels of `target`, of `size`.
+        fn read_sized(&mut self, target: &ID3D12Resource, [w, h]: [u32; 2]) -> Vec<[u8; 4]> {
+            let pitch = (w * 4).next_multiple_of(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
             let props = D3D12_HEAP_PROPERTIES {
                 Type: D3D12_HEAP_TYPE_READBACK,
                 ..Default::default()
@@ -1343,7 +1353,7 @@ mod tests {
                     .CreateCommittedResource(
                         &props,
                         D3D12_HEAP_FLAG_NONE,
-                        &buffer_desc(u64::from(pitch * H)),
+                        &buffer_desc(u64::from(pitch * h)),
                         D3D12_RESOURCE_STATE_COPY_DEST,
                         None,
                         &mut buffer,
@@ -1365,8 +1375,8 @@ mod tests {
                             Offset: 0,
                             Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
                                 Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                                Width: W,
-                                Height: H,
+                                Width: w,
+                                Height: h,
                                 Depth: 1,
                                 RowPitch: pitch,
                             },
@@ -1391,9 +1401,9 @@ mod tests {
             // SAFETY: readback buffer, copy finished.
             unsafe {
                 buffer.Map(0, None, Some(&mut mapped)).unwrap();
-                let bytes = std::slice::from_raw_parts(mapped.cast::<u8>(), (pitch * H) as usize);
-                (0..H)
-                    .flat_map(|y| (0..W).map(move |x| (x, y)))
+                let bytes = std::slice::from_raw_parts(mapped.cast::<u8>(), (pitch * h) as usize);
+                (0..h)
+                    .flat_map(|y| (0..w).map(move |x| (x, y)))
                     .map(|(x, y)| {
                         let at = (y * pitch + x * 4) as usize;
                         [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
@@ -2020,8 +2030,8 @@ mod tests {
         }
     }
 
-    /// Capture of the real F11 menu rendered by D3D12 (for the docs), one raw
-    /// RGBA file per tab in the `UCB_CAPTURE` folder. By hand:
+    /// Capture of the real F11 menu rendered by D3D12 on a 1080p screen (for the docs), one
+    /// raw 1920 × 1080 RGBA file per tab in the `UCB_CAPTURE` folder. By hand:
     /// `UCB_CAPTURE=… cargo test -p ucb-gta6 menu_capture -- --ignored`.
     #[test]
     #[ignore = "capture for the docs"]
@@ -2032,6 +2042,8 @@ mod tests {
         use crate::menu::{DroneCard, MenuData, MenuModel, Tab, show};
         use crate::uncrashed_files::{AxisRates, DroneEntry, Rates};
         use crate::view::ScreenContent;
+        // a 1080p screen: the docs' pictures sharp
+        const SIZE: [u32; 2] = [1920, 1080];
         let Some(dir) = std::env::var_os("UCB_CAPTURE") else {
             return;
         };
@@ -2114,6 +2126,30 @@ mod tests {
         })
         .to_vec();
         settings.drone = Some("METEOR75".into());
+        // the Updates tab as it is now, or (`UCB_CAPTURE_SAMPLE_UPDATE`) with a sample newer
+        // version, to show what a player sees when one is out
+        let mut updates = crate::update::Updates::new().view().clone();
+        if std::env::var_os("UCB_CAPTURE_SAMPLE_UPDATE").is_some() {
+            use crate::update::{Release, Status, Version};
+            let i = updates.installed;
+            let next = Version(i.0, i.1 + 1, 0);
+            let mut list = vec![Release {
+                version: next,
+                date: "2027-01-20".into(),
+                lines: crate::update::parse_notes(
+                    "- **Drone races**: the race drone flown with Uncrashed's physics.
+- **Pilot pose**: your character holds the radio, goggles on.
+- **Crowd reactions**: people step aside, flee or get angry.
+- **Collisions**: the drone passes under trailers too.",
+                ),
+            }];
+            list.extend(updates.releases.iter().cloned());
+            updates.releases = std::sync::Arc::new(list);
+            updates.status = Status::Checked { newer: Some(next) };
+        } else {
+            updates.status = crate::update::Status::Checked { newer: None };
+        }
+        let updates = &updates;
         for tab in Tab::ALL {
             let mut model = MenuModel {
                 open: true,
@@ -2127,7 +2163,7 @@ mod tests {
                 let d = &drones;
                 let p = &presets;
                 let mut out = screen.draw(
-                    [W, H],
+                    SIZE,
                     ScreenContent {
                         menu: Some(Box::new(move |ctx: &egui::Context| {
                             let _ = show(
@@ -2140,6 +2176,7 @@ mod tests {
                                     drones: d,
                                     presets: p,
                                     pads: &[],
+                                    updates,
                                     uncrashed_view: crate::menu::UncrashedView {
                                         fov_deg: Some(135.0),
                                         lens: Some(1.0),
@@ -2153,6 +2190,11 @@ mod tests {
                             );
                         })),
                         time_s: n as f64 * 0.05,
+                        // `UCB_CAPTURE_SCALE`: the menu at another UI size
+                        scale: std::env::var("UCB_CAPTURE_SCALE")
+                            .ok()
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(1.0),
                         ..ScreenContent::default()
                     },
                 );
@@ -2164,11 +2206,11 @@ mod tests {
                     analog: false,
                     signal: None,
                 };
-                let target = gpu.white_target();
+                let target = gpu.target_sized([1.0, 1.0, 1.0, 1.0], SIZE);
                 renderer.draw(&target, &frame, &out.textures).unwrap();
                 out.textures.clear();
                 renderer.wait_idle();
-                last = gpu.read(&target);
+                last = gpu.read_sized(&target, SIZE);
             }
             let bytes: Vec<u8> = last.iter().flatten().copied().collect();
             std::fs::write(dir.join(format!("menu-{}.rgba", tab.label())), bytes).unwrap();

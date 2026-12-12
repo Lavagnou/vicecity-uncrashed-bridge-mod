@@ -91,7 +91,7 @@ pub fn refused() -> u32 {
 }
 
 #[cfg(windows)]
-pub use imp::install;
+pub use imp::{guards_main, install};
 
 #[cfg(windows)]
 mod imp {
@@ -479,20 +479,20 @@ mod imp {
         true
     }
 
-    /// Redirects the file calls imported by the module at `base`; returns how many slots.
-    pub(super) fn patch_module(base: usize) -> usize {
-        let hooks = hooks();
+    /// The import slots of the file functions the module at `base` takes from the system:
+    /// (index in [`NAMES`], slot address).
+    fn file_slots(base: usize) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
         let Some(nt) = read::<u32>(base + 0x3c).map(|o| base + o as usize) else {
-            return 0;
+            return out;
         };
         // PE32+ only; import directory = data directory 1
         if read::<u32>(nt) != Some(0x4550) || read::<u16>(nt + 24) != Some(0x20b) {
-            return 0;
+            return out;
         }
         let Some(imports) = read::<u32>(nt + 24 + 112 + 8).filter(|&r| r != 0) else {
-            return 0;
+            return out;
         };
-        let mut patched = 0;
         let mut desc = base + imports as usize;
         while let (Some(names), Some(name), Some(slots)) = (
             read::<u32>(desc),
@@ -517,16 +517,44 @@ mod imp {
                         continue;
                     };
                     if let Some(k) = NAMES.iter().position(|n| *n == f) {
-                        let at = base + slots as usize + 8 * i;
-                        if read::<usize>(at).is_some_and(|v| v != hooks[k]) && patch(at, hooks[k]) {
-                            patched += 1;
-                        }
+                        out.push((k, base + slots as usize + 8 * i));
                     }
                 }
             }
             desc += 20;
         }
-        patched
+        out
+    }
+
+    /// Redirects the file calls imported by the module at `base`; returns how many slots.
+    pub(super) fn patch_module(base: usize) -> usize {
+        let hooks = hooks();
+        file_slots(base)
+            .into_iter()
+            .filter(|&(k, at)| {
+                read::<usize>(at).is_some_and(|v| v != hooks[k]) && patch(at, hooks[k])
+            })
+            .count()
+    }
+
+    /// The module at `base` opens its files through the guard: it imports `CreateFileW` and
+    /// every such slot is redirected.
+    pub(super) fn guards_module(base: usize) -> bool {
+        let hooks = hooks();
+        let create: Vec<usize> = file_slots(base)
+            .into_iter()
+            .filter(|&(k, _)| NAMES[k] == "CreateFileW")
+            .map(|(_, at)| at)
+            .collect();
+        !create.is_empty() && create.iter().all(|&at| read::<usize>(at) == Some(hooks[0]))
+    }
+
+    /// Uncrashed's own executable (the process's main module) opens its files through the guard:
+    /// without it the bridge does not drive Uncrashed (its saves could be written).
+    pub fn guards_main() -> bool {
+        // SAFETY: main module of the process; no reference taken.
+        let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+        base != 0 && guards_module(base)
     }
 
     #[cfg(test)]
@@ -656,7 +684,15 @@ mod tests {
         let outside = dir.path().join("elsewhere.txt");
 
         set_roots(&[root.to_string_lossy().into_owned()]);
-        assert!(imp_test::resolve_and_patch_self() > 0);
+        imp_test::resolve_and_patch_self();
+        assert!(
+            guards_main(),
+            "this program's own file calls go through the guard"
+        );
+        assert!(
+            !imp_test::guards_ntdll(),
+            "a module without the system's file imports is not guarded"
+        );
 
         let before = refused();
         let err = std::fs::write(&file, b"cleared").unwrap_err();
@@ -690,6 +726,15 @@ mod tests {
             } as usize;
             super::super::imp::resolve_for_tests();
             super::super::imp::patch_module(base)
+        }
+
+        pub fn guards_ntdll() -> bool {
+            let name: Vec<u16> = "ntdll.dll".encode_utf16().chain(Some(0)).collect();
+            // SAFETY: NUL-terminated name; no reference taken.
+            let base = unsafe {
+                windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(name.as_ptr())
+            } as usize;
+            super::super::imp::guards_module(base)
         }
     }
 }

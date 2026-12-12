@@ -37,8 +37,11 @@ GTA VI (larp)                                   Uncrashed (Steam)
 2. The mod converts them to GTA's world, puts GTA's camera there, and draws the OSD and the lens.
 3. The mod reads GTA's collision shapes around the drone and sends the new ones to the bridge,
    which builds them in Uncrashed's world.
-4. The player's character is held underground below the drone, moved with GTA's own positioning
-   function, so that GTA streams the city around the drone.
+4. GTA's streaming focus is set on the drone, so that GTA loads the city around it. The player's
+   character stays at the takeoff point (put back with GTA's own positioning function if pushed
+   or falling); GTA's HUD is off its draw list and its autosaves refused until landing. During a
+   load the focus and the HUD are left to GTA, and if GTA moves the character itself the flight
+   ends.
 
 ## Principles
 

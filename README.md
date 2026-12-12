@@ -52,17 +52,27 @@ background. Both games then run side by side:
 - **GTA VI** draws the world. The mod moves GTA's camera onto the drone every frame and applies
   an FPV lens, like Uncrashed's, and an analog video look if you fly analog.
 - **The city's shapes** around the drone (buildings, ground, props) are read from GTA and sent
-  to Uncrashed, so the drone collides with them.
-- **Your character** is hidden safely underground while you fly. When you stop, they come back
-  exactly where you took off.
+  to Uncrashed, so the drone collides with them. GTA loads the city around the drone, not
+  around your character, so you can fly anywhere on the map: there is no range limit.
+- **Your character** stays standing where you took off, visible: fly around them. Nothing the
+  drone flies over reaches them (no drowning over water, no mission marker, no cutscene). If
+  they are pushed or fall, they are put back. If GTA moves them itself (a respawn, a loaded
+  save), the flight ends.
+- **GTA's HUD** (minimap, weapon, prompts) is hidden while you fly, behind Uncrashed's OSD, and
+  comes back when you land.
+- **GTA's autosaves** are turned off while you fly and back on as soon as you land: quitting the
+  game during a flight leaves your save as it was before the takeoff.
+- **While FPV mode starts**, the screen shows an analog receiver's static, "searching for video
+  signal", and what it waits for (Uncrashed starting, the drone placed, the video coming).
 
-Your Uncrashed settings and files are never changed. Everything the mod changes in Uncrashed or
-GTA is changed in memory only, for the session.
+Your Uncrashed settings and files are never changed: the mod blocks any write by Uncrashed to
+its saves, bindings and settings, and does not start Uncrashed's flight if it cannot. Everything
+the mod changes in Uncrashed or GTA is changed in memory only, for the session.
 
 ## What you need
 
 - Windows 10 or 11, 64-bit.
-- **GTA VI for PC**, started with the **larp** launcher: **LarpCity** (1.3.0 or later) or the
+- **GTA VI for PC**, started with the **larp** launcher: **LarpCity** (made with 1.3.0) or the
   CNF build of larp (CNF-Larp).
 - **Uncrashed**, installed and owned on Steam. Steam must be running.
 - A radio transmitter in USB joystick mode, or a gamepad. The mod uses the controls you set up
@@ -73,16 +83,16 @@ GTA is changed in memory only, for the session.
 
 1. Download the latest `vicecity-uncrashed-bridge-mod-<version>.zip` from the
    [**Releases page**](../../releases/latest).
-2. Open your larp folder: the one that holds `bin\larp.exe`.
-   - **LarpCity**: the `Larp` folder you extracted LarpCity into.
-   - **CNF build**: press <kbd>Win</kbd> + <kbd>R</kbd>, type `%LOCALAPPDATA%\CNF-Larp`, then
-     press <kbd>Enter</kbd>.
+2. Open your larp folder: the one that holds `bin\larp.exe`. Press <kbd>Win</kbd> + <kbd>R</kbd>,
+   type its path, then press <kbd>Enter</kbd>:
+   - **LarpCity**: `%LOCALAPPDATA%\CNF-Larp-Community`
+   - **CNF build**: `%LOCALAPPDATA%\CNF-Larp`
 3. Copy the zip's files into it, and merge them with the folders already there:
    - **LarpCity**: copy the **`mods`** folder only. LarpCity loads mods by itself, so don't copy
      `bin\winmm.dll`. You should end up with:
 
      ```
-     Larp\
+     CNF-Larp-Community\
      └── mods\
          ├── ucb_gta6.dll          the mod itself
          └── ucb\ucb_uncrashed.dll the bridge, loaded into Uncrashed
@@ -128,6 +138,8 @@ That's it. Start GTA VI with larp as usual.
   brings it back to its takeoff point.
 - The menu works with the mouse, or with a gamepad: D-pad to move, A to choose, B to close,
   LB/RB to change tabs. Only F11 opens it.
+- When a new version of the mod is out, an orange **Update available** badge shows at the top of
+  the menu (see [Updates](#updates)).
 
 ## The menu
 
@@ -147,8 +159,9 @@ pictures come from your own Uncrashed, so they appear once it has started.
 
 ### Rates
 
-Your rates, imported from Uncrashed: type (Betaflight, Actual, Raceflight, Kiss, Quickrate), center sensitivity, max
-rate and expo for each axis, throttle mid, hover point and throttle expo. Drag a value, or
+Your rates, imported from Uncrashed: their type (Betaflight, Actual, Raceflight, Kiss,
+Quickrate) and that type's values for each axis (for Actual: center sensitivity, max rate and
+expo), then throttle mid, hover point and throttle expo. Drag a value, or
 double-click it to type one. **Re-import from Uncrashed** takes them from Uncrashed again.
 
 ![Rates tab](docs/images/menu-rates.png)
@@ -166,7 +179,8 @@ from GTA or Uncrashed).
 ### Settings
 
 The FPV view (field of view, lens distortion, camera angle, digital or analog video), the
-flight settings (propeller damage, infinite battery, drone volume) and the size of the menu.
+flight settings (propeller damage, infinite battery, drone volume) and the size of the menu's
+text and of the mod's messages (the menu window keeps its size).
 Next to each value, the one set in Uncrashed, for reference.
 
 **Uncrashed in the background:** close Uncrashed after a number of minutes without FPV mode,
@@ -175,6 +189,17 @@ it with GTA keeps Uncrashed running for your whole game session, even when you d
 turn it on if your PC runs both games at once with ease.
 
 ![Settings tab](docs/images/menu-settings.png)
+
+### Updates
+
+What's new in each version of the mod. Once per game session, the mod asks GitHub for the list
+of its releases (nothing else is sent: no name, no identifier). When a newer version is out, a
+badge says so at the top of the menu, and this tab shows its notes with a button that opens the
+[Releases page](../../releases) in your browser. The mod never downloads or installs anything
+itself: you update it by hand, as you installed it. **Later** hides the badge until the next
+version. Without internet, the notes of your version still show.
+
+![Updates tab](docs/images/menu-updates.png)
 
 ## Known issues
 
@@ -193,6 +218,9 @@ turn it on if your PC runs both games at once with ease.
   says `mod loaded`).
 - **"Uncrashed not launched" or "Steam did not launch Uncrashed":** start Steam, check that you
   own Uncrashed and that it is installed, and close it if it was already running.
+- **"Uncrashed: incompatible":** this version of Uncrashed is not one the mod knows (see the
+  warning at the top), or the mod could not protect your Uncrashed files and so does not fly it.
+  The message in the menu says which.
 - **My gamepad or radio is not listed in the Controls tab:** plug it in before opening the
   menu, and check that Windows sees it (<kbd>Win</kbd> + <kbd>R</kbd>, `joy.cpl`). A radio must
   be in USB joystick mode.

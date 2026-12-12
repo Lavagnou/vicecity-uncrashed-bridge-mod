@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/ucb-proto", "crates/ucb-launch", "crates/ucb-uncrashed", "crates/ucb-bench", "crates/ucb-loader", "crates/ucb-gta6"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 license = "GPL-3.0-or-later"

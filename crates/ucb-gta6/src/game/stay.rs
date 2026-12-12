@@ -5,6 +5,11 @@
 //! if they move more than [`STAY_RADIUS_M`] (pushed, falling) they are put back, and at the end
 //! of the flight (or on a mod panic) they get their place back if they moved.
 //!
+//! The game may move them itself: a respawn after a death, a save loaded, a mission. Farther
+//! than [`MOVED_BY_THE_GAME_M`] from home, or another character, is the game's doing: they are
+//! left where it put them (the flight then ends). During a load there is no character: nothing
+//! is touched.
+//!
 //! The game's own "set position" moves them when it is known (`game_move.rs`), else a raw
 //! write of their saved position bytes.
 
@@ -18,6 +23,9 @@ pub const STAY_RADIUS_M: f64 = 2.0;
 /// At the end of the flight they are given their place back only if they moved more than
 /// this (m): a character standing still is not touched.
 pub const RESTORE_M: f64 = 0.5;
+/// Farther than this (m) from home, the game moved them itself (no push or fall goes that far
+/// in a frame while the mod puts them back from 2 m).
+pub const MOVED_BY_THE_GAME_M: f64 = 50.0;
 /// `CPed`: position (three `f32`, local to the cell) then the 32 m cell
 /// (two `i16`); the 4th row of the frame (`PED_MATRIX + 0x30`).
 pub const PED_POSITION: usize = 0x70;
@@ -61,6 +69,19 @@ unsafe fn ped(slot: *const usize) -> Option<usize> {
     // SAFETY: readable global, 8-aligned (caller's contract).
     let ped = unsafe { slot.read_volatile() };
     (ped >= 0x1_0000 && ped.is_multiple_of(8)).then_some(ped)
+}
+
+/// What a flying frame found of the character.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Watch {
+    /// Home, or put back home: how far (m) they had gone.
+    Home(DVec3),
+    /// Far from home in one go: the game placed them (respawn, save loaded, mission).
+    MovedByTheGame(DVec3),
+    /// Another character in the global (a save loaded, a character switch).
+    Replaced,
+    /// No character (a load in progress).
+    Absent,
 }
 
 /// The character kept home during a flight.
@@ -141,28 +162,39 @@ impl Stay {
         }
     }
 
-    /// How far (m) they are from their takeoff place; `None` if it is another character.
+    /// Where the character is, from their takeoff place.
     ///
     /// # Safety
     /// As [`Stay::start`].
-    pub unsafe fn moved(&self, slot: *const usize) -> Option<DVec3> {
+    pub unsafe fn watch(&self, slot: *const usize) -> Watch {
         // SAFETY: caller's contract.
-        if unsafe { ped(slot) } != Some(self.ped) {
-            return None;
+        match unsafe { ped(slot) } {
+            None => Watch::Absent,
+            Some(p) if p != self.ped => Watch::Replaced,
+            Some(_) => {
+                // SAFETY: the same live `CPed`.
+                let now = unsafe { ((self.ped + PED_POSITION) as *const [u8; 16]).read_volatile() };
+                let moved = absolute_of(now) - absolute_of(self.saved);
+                if beyond(moved, MOVED_BY_THE_GAME_M) {
+                    Watch::MovedByTheGame(moved)
+                } else {
+                    Watch::Home(moved)
+                }
+            }
         }
-        // SAFETY: the same live `CPed`.
-        let now = unsafe { ((self.ped + PED_POSITION) as *const [u8; 16]).read_volatile() };
-        Some(absolute_of(now) - absolute_of(self.saved))
     }
 
-    /// Every flying frame: puts them back if they went beyond [`STAY_RADIUS_M`]; returns how far
-    /// they were.
+    /// Every flying frame: puts them back if they went beyond [`STAY_RADIUS_M`] (not if the
+    /// game moved them itself).
     ///
     /// # Safety
     /// As [`Stay::start`].
-    pub unsafe fn keep(&mut self, slot: *const usize) -> Option<DVec3> {
+    pub unsafe fn keep(&mut self, slot: *const usize) -> Watch {
         // SAFETY: caller's contract.
-        let moved = unsafe { self.moved(slot) }?;
+        let watch = unsafe { self.watch(slot) };
+        let Watch::Home(moved) = watch else {
+            return watch;
+        };
         if beyond(moved, STAY_RADIUS_M) {
             // SAFETY: `moved` checked it is the same live character.
             unsafe { self.put_home() };
@@ -176,16 +208,17 @@ impl Stay {
                 );
             }
         }
-        Some(moved)
+        watch
     }
 
-    /// Gives them their place back if they moved, if it is still the same character.
+    /// Gives them their place back if they moved, if it is still the same character and the
+    /// game did not place them itself.
     ///
     /// # Safety
     /// As [`Stay::start`].
     pub unsafe fn restore(&self, slot: *const usize) {
         // SAFETY: caller's contract.
-        if let Some(moved) = unsafe { self.moved(slot) }
+        if let Watch::Home(moved) = unsafe { self.watch(slot) }
             && beyond(moved, RESTORE_M)
         {
             // SAFETY: the same live `CPed`, on the game thread.
@@ -195,81 +228,23 @@ impl Stay {
     }
 }
 
-/// The character to give back after a flight, as soon as they are there (not during a load).
-#[derive(Debug)]
-pub struct GiveBack {
-    stay: Stay,
-    /// Address of the local-character global.
-    slot: usize,
-}
-
-impl GiveBack {
-    #[must_use]
-    pub fn new(stay: Stay, slot: usize) -> GiveBack {
-        GiveBack { stay, slot }
-    }
-
-    /// One frame; `true` when finished (given back, or another character).
-    ///
-    /// # Safety
-    /// On the game thread; `slot` is the local-character global.
-    pub unsafe fn step(&mut self) -> bool {
-        let slot = self.slot as *const usize;
-        // SAFETY: caller's contract.
-        match unsafe { ped(slot) } {
-            None => false,
-            Some(p) if p != self.stay.ped => {
-                tracing::warn!("another character came back: the old one is not given back");
-                true
-            }
-            Some(_) => {
-                // SAFETY: the same live `CPed`.
-                unsafe { self.stay.restore(slot) };
-                true
-            }
-        }
-    }
-}
-
-/// The give-back in progress, served by the frame hook even if the mod is disabled.
-static GIVING_BACK: std::sync::Mutex<Option<GiveBack>> = std::sync::Mutex::new(None);
-
-/// Gives the character back (right away if they are there, otherwise as
-/// soon as they return).
+/// At the end of a flight (or after a mod panic): the character gets their takeoff place back
+/// if they are there and moved. During a load nothing is done: the game places them, and the
+/// mod never comes back to it (a new character may take the same address).
 ///
 /// # Safety
-/// As [`GiveBack::step`].
+/// On the game thread; `slot` is the address of the local-character global.
 pub unsafe fn give_back(stay: Stay, slot: usize) {
-    let mut g = GiveBack::new(stay, slot);
+    let slot = slot as *const usize;
     // SAFETY: caller's contract.
-    let done = unsafe { g.step() };
-    *GIVING_BACK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = (!done).then_some(g);
-}
-
-/// One frame of the give-back in progress (frame hook; never waits).
-///
-/// # Safety
-/// On the game thread.
-pub unsafe fn service() {
-    let Ok(mut g) = GIVING_BACK.try_lock() else {
-        return;
-    };
-    // SAFETY: caller's contract; `slot` recorded by `give_back`.
-    if let Some(current) = g.as_mut()
-        && unsafe { current.step() }
-    {
-        *g = None;
+    match unsafe { stay.watch(slot) } {
+        // SAFETY: caller's contract.
+        Watch::Home(_) => unsafe { stay.restore(slot) },
+        Watch::Absent => {
+            tracing::info!("flight ended during a load: the game places the character")
+        }
+        w => tracing::info!(?w, "the game placed the character: left there"),
     }
-}
-
-/// A new flight begins: a give-back still waiting for its character is dropped (the
-/// character is there).
-pub fn forget_pending() {
-    *GIVING_BACK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 }
 
 #[cfg(test)]
@@ -336,13 +311,15 @@ mod tests {
         let slot: usize = std::ptr::from_ref(&*ped) as usize;
         let mut stay = unsafe { Stay::start(&slot, pose()) }.unwrap();
         assert!((stay.home() - HOME).length() < 1e-3);
-        assert_eq!(unsafe { stay.keep(&slot) }, Some(DVec3::ZERO));
+        assert_eq!(unsafe { stay.keep(&slot) }, Watch::Home(DVec3::ZERO));
         put(&mut ped, HOME + DVec3::new(1.0, 1.0, 0.0));
         unsafe { stay.keep(&slot) };
         assert_ne!(position(&ped), before, "a small shift is not corrected");
         assert_eq!(stay.put_backs(), 0);
         put(&mut ped, HOME + DVec3::new(3.0, 0.0, 0.0));
-        let moved = unsafe { stay.keep(&slot) }.unwrap();
+        let Watch::Home(moved) = (unsafe { stay.keep(&slot) }) else {
+            panic!("pushed: still home")
+        };
         assert!((moved - DVec3::new(3.0, 0.0, 0.0)).length() < 1e-3);
         assert_eq!(position(&ped), before, "pushed: put back");
         put(&mut ped, HOME - DVec3::new(0.0, 0.0, 2.5));
@@ -391,41 +368,58 @@ mod tests {
         let other = Box::new(FakePed([0u8; 0x100]));
         let elsewhere: usize = std::ptr::from_ref(&*other) as usize;
         let mut stay = unsafe { Stay::start(&slot, pose()) }.unwrap();
-        assert_eq!(unsafe { stay.keep(&elsewhere) }, None);
+        assert_eq!(unsafe { stay.keep(&elsewhere) }, Watch::Replaced);
         unsafe { stay.restore(&elsewhere) };
         assert_eq!(other.0, [0u8; 0x100]);
         assert!(unsafe { Stay::start(&0usize, pose()) }.is_none());
     }
 
-    /// Flight finished during a load: the character gets their place back as soon as they
-    /// return; another character is not touched.
+    /// The game moves the character itself (respawn after a death, a save loaded, a mission):
+    /// far from home in one go, they are left where the game put them, during the flight and
+    /// at its end.
     #[test]
-    fn give_back_deferred_until_the_character_returns() {
+    fn the_game_may_move_the_character() {
         let mut ped = at_home();
-        let before = position(&ped);
-        let real: usize = std::ptr::from_ref(&*ped) as usize;
-        let slot_ptr: *mut usize = Box::into_raw(Box::new(real));
-        let slot_va = slot_ptr as usize;
-        let stay = unsafe { Stay::start(slot_ptr, pose()) }.unwrap();
-        put(&mut ped, HOME + DVec3::new(50.0, 0.0, -10.0));
-        unsafe { slot_ptr.write(0) };
-        let mut g = GiveBack::new(stay, slot_va);
-        for _ in 0..500 {
-            assert!(
-                !unsafe { g.step() },
-                "waiting for the character, without limit"
-            );
-        }
-        unsafe { slot_ptr.write(real) };
-        assert!(unsafe { g.step() });
-        assert_eq!(position(&ped), before);
+        let slot: usize = std::ptr::from_ref(&*ped) as usize;
+        let mut stay = unsafe { Stay::start(&slot, pose()) }.unwrap();
+        let hospital = HOME + DVec3::new(400.0, -250.0, 5.0);
+        put(&mut ped, hospital);
+        let placed = position(&ped);
+        assert!(matches!(
+            unsafe { stay.keep(&slot) },
+            Watch::MovedByTheGame(_)
+        ));
+        assert_eq!(position(&ped), placed, "not put back");
+        assert_eq!(stay.put_backs(), 0);
+        unsafe { stay.restore(&slot) };
+        assert_eq!(position(&ped), placed, "not given the takeoff place back");
+    }
 
-        let stay = unsafe { Stay::start(slot_ptr, pose()) }.unwrap();
-        let other = Box::new(FakePed([0u8; 0x100]));
-        unsafe { slot_ptr.write(std::ptr::from_ref(&*other) as usize) };
-        let mut g = GiveBack::new(stay, slot_va);
-        assert!(unsafe { g.step() });
-        assert_eq!(other.0, [0u8; 0x100]);
-        drop(unsafe { Box::from_raw(slot_ptr) });
+    /// During a load there is no character: nothing is touched.
+    #[test]
+    fn no_character_during_a_load() {
+        let ped = at_home();
+        let slot: usize = std::ptr::from_ref(&*ped) as usize;
+        let mut stay = unsafe { Stay::start(&slot, pose()) }.unwrap();
+        assert_eq!(unsafe { stay.keep(&0usize) }, Watch::Absent);
+        assert_eq!(stay.put_backs(), 0);
+    }
+
+    /// The flight ends while the character is away (a load): the game places them, the mod
+    /// does not come back to it later (a new character may take the same address).
+    #[test]
+    fn give_back_only_a_character_there() {
+        let mut ped = at_home();
+        let slot: usize = std::ptr::from_ref(&*ped) as usize;
+        let stay = unsafe { Stay::start(&slot, pose()) }.unwrap();
+        put(&mut ped, HOME + DVec3::new(10.0, 0.0, 0.0));
+        let away = position(&ped);
+        unsafe { give_back(stay, std::ptr::from_ref(&0usize) as usize) };
+        assert_eq!(position(&ped), away);
+        unsafe { give_back(stay, std::ptr::from_ref(&slot) as usize) };
+        assert!(
+            (absolute_of(position(&ped)) - HOME).length() < 1e-3,
+            "there: given back"
+        );
     }
 }

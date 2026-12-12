@@ -130,11 +130,16 @@ pub fn scaled_pixels_per_point(size: [u32; 2], scale: f32) -> f32 {
     pixels_per_point(size) * scale.clamp(0.5, 2.0)
 }
 
+/// Lines of the window the UI's text and controls look like at 100 %, whatever the resolution
+/// (720 up to 0.2.0: too big). The menu window keeps its share of the screen
+/// ([`crate::menu::menu_size_for`]).
+pub const REFERENCE_LINES: f32 = 960.0;
+
 /// Points per pixel of the mod's screen: the UI keeps the same apparent size
-/// as a 720-line window, whatever the resolution.
+/// as a [`REFERENCE_LINES`] window, whatever the resolution.
 #[must_use]
 pub fn pixels_per_point(size: [u32; 2]) -> f32 {
-    (size[1] as f32 / 720.0).clamp(1.0, 4.0)
+    (size[1] as f32 / REFERENCE_LINES).clamp(0.5, 4.0)
 }
 
 /// The mod's screen (menu, messages) drawn by a single off-screen
@@ -286,10 +291,25 @@ mod tests {
         }));
         // the first frame brings the font atlas
         assert!(!first.textures.set.is_empty());
-        assert_eq!(first.pixels_per_point, 1.5);
-        assert_eq!(first.screen, [1280.0, 720.0]);
+        assert_eq!(first.pixels_per_point, 1.125);
+        assert_eq!(first.screen, [1920.0 / 1.125, 960.0]);
         let mut textures = first.textures;
         textures.clear();
+    }
+
+    /// At 100 % the menu and messages are drawn as in a 960-line window: three quarters of
+    /// the size they had up to 0.2.0 (a 720-line window), which the player found too big.
+    #[test]
+    fn ui_size_at_one_hundred_percent() {
+        assert_eq!(pixels_per_point([2560, 1440]), 1.5);
+        assert_eq!(pixels_per_point([1920, 1080]), 1.125);
+        assert_eq!(pixels_per_point([3840, 2160]), 2.25);
+        assert_eq!(
+            pixels_per_point([1280, 720]),
+            0.75,
+            "the same look on small screens"
+        );
+        assert_eq!(scaled_pixels_per_point([2560, 1440], 1.5), 2.25);
     }
 
     fn vertices(out: &OsdOutput) -> usize {

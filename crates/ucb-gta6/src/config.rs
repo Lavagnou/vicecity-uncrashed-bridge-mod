@@ -65,6 +65,9 @@ pub struct Settings {
     /// default: it then runs beside GTA the whole session).
     #[serde(default)]
     pub launch_with_game: bool,
+    /// The newer version whose notice the player set aside ("Later"): no badge for it.
+    #[serde(default)]
+    pub update_dismissed: Option<String>,
 }
 
 /// 2: rates read from Uncrashed's current saves (`%APPDATA%\Uncrashed\<SteamID>`).
@@ -141,6 +144,7 @@ impl Default for Settings {
             analog_video: None,
             close_after_min: None,
             launch_with_game: false,
+            update_dismissed: None,
         }
     }
 }

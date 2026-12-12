@@ -42,6 +42,10 @@ pub enum MenuAction {
     CancelCalibration,
     /// The device's mapping taken from Uncrashed's settings again.
     ReimportControls,
+    /// Open the mod's releases page in the browser.
+    OpenReleases,
+    /// No update notice for this version any more (the Updates tab still lists it).
+    DismissUpdate(crate::update::Version),
 }
 
 /// The state of the controls at the start of an assignment: only what
@@ -67,6 +71,8 @@ pub struct MenuModel {
     pub calibrating: Option<Vec<(f32, f32)>>,
     /// A line under the flight controls (assignment, calibration).
     pub controls_message: Option<String>,
+    /// The version whose notes the Updates tab shows (`None`: the newest).
+    pub release_shown: Option<crate::update::Version>,
 }
 
 impl MenuModel {
@@ -144,7 +150,7 @@ pub fn status_text(s: &Uncrashed) -> String {
         Uncrashed::Starting => "starting…".into(),
         Uncrashed::Ready => "ready".into(),
         Uncrashed::Refused(m) => format!("refused: {m}"),
-        Uncrashed::Incompatible(m) => format!("incompatible version: {m}"),
+        Uncrashed::Incompatible(m) => format!("incompatible: {m}"),
         Uncrashed::Lost(m) => format!("stopped: {m}"),
     }
 }
@@ -168,15 +174,17 @@ pub enum Tab {
     Rates,
     Controls,
     Settings,
+    Updates,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [
+    pub const ALL: [Tab; 6] = [
         Tab::Flight,
         Tab::Drone,
         Tab::Rates,
         Tab::Controls,
         Tab::Settings,
+        Tab::Updates,
     ];
 
     #[must_use]
@@ -187,6 +195,7 @@ impl Tab {
             Tab::Rates => "Rates",
             Tab::Controls => "Controls",
             Tab::Settings => "Settings",
+            Tab::Updates => "Updates",
         }
     }
 }
@@ -235,6 +244,18 @@ pub struct MenuData<'a> {
     pub pads: &'a [PadSnapshot],
     /// Uncrashed's own field of view and lens, as last seen in flight.
     pub uncrashed_view: UncrashedView,
+    /// The release notes and the update check.
+    pub updates: &'a crate::update::UpdatesView,
+}
+
+impl MenuData<'_> {
+    /// A newer version to announce: published, and not set aside by the player.
+    #[must_use]
+    pub fn update_notice(&self) -> Option<crate::update::Version> {
+        self.updates
+            .newer()
+            .filter(|v| self.settings.update_dismissed != Some(v.to_string()))
+    }
 }
 
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(255, 138, 48);
@@ -243,7 +264,24 @@ const SIDEBAR: egui::Color32 = egui::Color32::from_rgb(21, 24, 31);
 const CARD: egui::Color32 = egui::Color32::from_rgb(28, 32, 41);
 const TEXT: egui::Color32 = egui::Color32::from_rgb(226, 230, 238);
 const WEAK: egui::Color32 = egui::Color32::from_rgb(140, 147, 162);
+const GOOD: egui::Color32 = egui::Color32::from_rgb(92, 200, 120);
+/// Text on an orange (accent) fill.
+const ON_ACCENT: egui::Color32 = egui::Color32::from_rgb(20, 14, 8);
+/// The menu's size on a screen 720 points high (its 0.1.0 design).
 const MENU_SIZE: egui::Vec2 = egui::vec2(780.0, 470.0);
+
+/// The menu's size in points on a screen of `screen` points: always the same share of the
+/// screen as [`MENU_SIZE`] on 720 points, so the UI size changes the text and controls, not the
+/// window (never smaller than its design, never wider or taller than the screen).
+#[must_use]
+pub fn menu_size_for(screen: egui::Vec2) -> egui::Vec2 {
+    let wanted = MENU_SIZE * (screen.y / 720.0).max(1.0);
+    egui::vec2(wanted.x.min(screen.x * 0.96), wanted.y.min(screen.y * 0.96))
+}
+
+fn menu_size(ctx: &egui::Context) -> egui::Vec2 {
+    menu_size_for(ctx.viewport_rect().size())
+}
 const SIDEBAR_W: f32 = 170.0;
 
 /// The menu's style (dark, orange accent, spaced out).
@@ -335,7 +373,7 @@ pub fn show(ctx: &egui::Context, m: &mut MenuModel, d: MenuData<'_>) -> Vec<Menu
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
-        .fixed_size(MENU_SIZE)
+        .fixed_size(menu_size(ctx))
         .frame(
             egui::Frame::window(&ctx.global_style())
                 .fill(PANEL)
@@ -345,15 +383,18 @@ pub fn show(ctx: &egui::Context, m: &mut MenuModel, d: MenuData<'_>) -> Vec<Menu
         )
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            header(ui, d.state);
-            ui.horizontal_top(|ui| {
+            let notice = d.update_notice();
+            header(ui, m, d.state, notice);
+            // the sidebar's colour down to the footer, however tall the tab is
+            let sidebar_bg = ui.painter().add(egui::Shape::Noop);
+            let row = ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
-                sidebar(ui, m);
+                sidebar(ui, m, notice.is_some());
                 egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(20, 16))
                     .show(ui, |ui| {
-                        ui.set_width(MENU_SIZE.x - SIDEBAR_W - 40.0);
-                        ui.set_min_height(MENU_SIZE.y - 110.0);
+                        ui.set_width(menu_size(ui.ctx()).x - SIDEBAR_W - 40.0);
+                        ui.set_min_height(menu_size(ui.ctx()).y - 110.0);
                         ui.spacing_mut().item_spacing = egui::vec2(10.0, 9.0);
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
@@ -366,16 +407,31 @@ pub fn show(ctx: &egui::Context, m: &mut MenuModel, d: MenuData<'_>) -> Vec<Menu
                                     Tab::Settings => {
                                         tab_settings(ui, d.settings, d.uncrashed_view, &mut actions)
                                     }
+                                    Tab::Updates => tab_updates(ui, m, &d, &mut actions),
                                 })
                             });
                     });
             });
-            footer(ui);
+            let r = row.response.rect;
+            ui.painter().set(
+                sidebar_bg,
+                egui::Shape::rect_filled(
+                    egui::Rect::from_min_size(r.min, egui::vec2(SIDEBAR_W, r.height())),
+                    0.0,
+                    SIDEBAR,
+                ),
+            );
+            footer(ui, d.updates.installed);
         });
     actions
 }
 
-fn header(ui: &mut egui::Ui, s: &Uncrashed) {
+fn header(
+    ui: &mut egui::Ui,
+    m: &mut MenuModel,
+    s: &Uncrashed,
+    notice: Option<crate::update::Version>,
+) {
     egui::Frame::new()
         .fill(SIDEBAR)
         .corner_radius(egui::CornerRadius {
@@ -386,7 +442,7 @@ fn header(ui: &mut egui::Ui, s: &Uncrashed) {
         })
         .inner_margin(egui::Margin::symmetric(20, 14))
         .show(ui, |ui| {
-            ui.set_width(MENU_SIZE.x - 40.0);
+            ui.set_width(menu_size(ui.ctx()).x - 40.0);
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new("Uncrashed")
@@ -415,18 +471,40 @@ fn header(ui: &mut egui::Ui, s: &Uncrashed) {
                                 ui.painter().circle_filled(r.center(), 4.5, c);
                             });
                         });
+                    if let Some(v) = notice {
+                        ui.add_space(10.0);
+                        let badge = egui::Button::new(
+                            egui::RichText::new(format!("     Update {v} available"))
+                                .color(ON_ACCENT)
+                                .strong(),
+                        )
+                        .fill(ACCENT)
+                        .corner_radius(20.0)
+                        .min_size(egui::vec2(0.0, 28.0));
+                        let r = ui.add(badge);
+                        // the dot (the font has no round bullet)
+                        ui.painter().circle_filled(
+                            egui::pos2(r.rect.left() + 16.0, r.rect.center().y),
+                            4.0,
+                            ON_ACCENT,
+                        );
+                        if r.clicked() {
+                            m.set_tab(Tab::Updates);
+                            m.release_shown = Some(v);
+                        }
+                    }
                 });
             });
         });
 }
 
-fn sidebar(ui: &mut egui::Ui, m: &mut MenuModel) {
+fn sidebar(ui: &mut egui::Ui, m: &mut MenuModel, update_dot: bool) {
     egui::Frame::new()
         .fill(SIDEBAR)
         .inner_margin(egui::Margin::symmetric(10, 14))
         .show(ui, |ui| {
             ui.set_width(SIDEBAR_W - 20.0);
-            ui.set_min_height(MENU_SIZE.y - 110.0);
+            ui.set_min_height(menu_size(ui.ctx()).y - 110.0);
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.vertical(|ui| {
                 for tab in Tab::ALL {
@@ -448,7 +526,12 @@ fn sidebar(ui: &mut egui::Ui, m: &mut MenuModel) {
                         .min_size(egui::vec2(SIDEBAR_W - 20.0, 36.0))
                         // not in the gamepad's path: the shoulder buttons change tab
                         .sense(egui::Sense::CLICK);
-                    if ui.add(button).clicked() && !selected {
+                    let r = ui.add(button);
+                    if tab == Tab::Updates && update_dot {
+                        let at = egui::pos2(r.rect.right() - 16.0, r.rect.center().y);
+                        ui.painter().circle_filled(at, 4.5, ACCENT);
+                    }
+                    if r.clicked() && !selected {
                         m.set_tab(tab);
                     }
                 }
@@ -456,7 +539,7 @@ fn sidebar(ui: &mut egui::Ui, m: &mut MenuModel) {
         });
 }
 
-fn footer(ui: &mut egui::Ui) {
+fn footer(ui: &mut egui::Ui, installed: crate::update::Version) {
     egui::Frame::new()
         .fill(SIDEBAR)
         .corner_radius(egui::CornerRadius {
@@ -467,14 +550,17 @@ fn footer(ui: &mut egui::Ui) {
         })
         .inner_margin(egui::Margin::symmetric(20, 8))
         .show(ui, |ui| {
-            ui.set_width(MENU_SIZE.x - 40.0);
+            ui.set_width(menu_size(ui.ctx()).x - 40.0);
             ui.horizontal(|ui| {
                 note(
                     ui,
                     "F11: menu · Gamepad: D-pad, A choose, B close, LB/RB tabs",
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    note(ui, "Mod settings, never written to Uncrashed")
+                    note(
+                        ui,
+                        &format!("Mod settings, never written to Uncrashed · v{installed}"),
+                    )
                 });
             });
         });
@@ -1391,6 +1477,177 @@ fn background_rows(ui: &mut egui::Ui, r: &mut Settings, actions: &mut Vec<MenuAc
     );
 }
 
+/// One line of release notes.
+fn note_line(ui: &mut egui::Ui, line: &crate::update::Line) {
+    use crate::update::Line;
+    match line {
+        Line::Heading(t) => {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(t).size(15.0).strong().color(TEXT));
+        }
+        Line::Bullet { title, text } => {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (r, _) = ui.allocate_exact_size(egui::vec2(6.0, 18.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(egui::pos2(r.center().x, r.top() + 10.0), 2.8, ACCENT);
+                let mut job = egui::text::LayoutJob::default();
+                let body = egui::FontId::proportional(14.0);
+                if let Some(t) = title {
+                    // the lead-in in the menu's strong text colour
+                    job.append(
+                        &format!("{t}: "),
+                        0.0,
+                        egui::TextFormat::simple(body.clone(), egui::Color32::WHITE),
+                    );
+                }
+                job.append(text, 0.0, egui::TextFormat::simple(body, WEAK));
+                job.wrap.max_width = ui.available_width();
+                ui.add(egui::Label::new(job).wrap());
+            });
+        }
+        Line::Text(t) => {
+            ui.add(egui::Label::new(egui::RichText::new(t).color(WEAK)).wrap());
+        }
+    }
+}
+
+/// The Updates tab: the versions on the left, the chosen one's notes on the right.
+fn tab_updates(
+    ui: &mut egui::Ui,
+    m: &mut MenuModel,
+    d: &MenuData<'_>,
+    actions: &mut Vec<MenuAction>,
+) {
+    use crate::update::Status;
+    let u = d.updates;
+    let newer = u.newer();
+    let (status, color) = match u.status {
+        Status::Checking => ("Looking for updates…".to_string(), WEAK),
+        Status::Unreachable => (
+            "GitHub could not be reached: the notes of your version only".to_string(),
+            WEAK,
+        ),
+        Status::Checked { newer: None } => (
+            format!("You have the latest version ({})", u.installed),
+            GOOD,
+        ),
+        Status::Checked { newer: Some(v) } => (
+            format!("Version {v} is available (you have {})", u.installed),
+            ACCENT,
+        ),
+    };
+    ui.label(egui::RichText::new(status).color(color).strong());
+    let shown = m
+        .release_shown
+        .and_then(|v| u.releases.iter().find(|r| r.version == v))
+        .or_else(|| u.releases.first());
+    let height = (menu_size(ui.ctx()).y - 170.0).max(200.0);
+    // the columns' inner widths: the list's, then what is left for the notes (margins taken off)
+    const LIST_W: f32 = 120.0;
+    let notes_w = (ui.available_width() - LIST_W - 16.0 - 12.0 - 32.0).max(200.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        // the versions
+        egui::Frame::new()
+            .fill(CARD)
+            .corner_radius(10.0)
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(LIST_W);
+                    ui.set_min_height(height);
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    for r in u.releases.iter() {
+                        let selected = shown.is_some_and(|s| s.version == r.version);
+                        let (tag, tag_color) = if r.version > u.installed {
+                            ("new", ACCENT)
+                        } else if r.version == u.installed {
+                            ("installed", GOOD)
+                        } else {
+                            ("", WEAK)
+                        };
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append(
+                            &r.version.to_string(),
+                            0.0,
+                            egui::TextFormat::simple(egui::FontId::proportional(15.5), TEXT),
+                        );
+                        if !tag.is_empty() {
+                            job.append(
+                                &format!("\n{tag}"),
+                                0.0,
+                                egui::TextFormat::simple(
+                                    egui::FontId::proportional(12.0),
+                                    tag_color,
+                                ),
+                            );
+                        }
+                        let button = egui::Button::new(job)
+                            .fill(if selected {
+                                ACCENT.gamma_multiply(0.18)
+                            } else {
+                                egui::Color32::TRANSPARENT
+                            })
+                            .stroke(egui::Stroke::NONE)
+                            .min_size(egui::vec2(LIST_W, 40.0));
+                        if ui.add(button).clicked() {
+                            m.release_shown = Some(r.version);
+                        }
+                    }
+                });
+            });
+        // the notes
+        egui::Frame::new()
+            .fill(CARD)
+            .corner_radius(10.0)
+            .inner_margin(egui::Margin::symmetric(16, 12))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(notes_w);
+                    ui.set_min_height(height - 8.0);
+                    let Some(r) = shown else {
+                        ui.label(egui::RichText::new("No release notes").color(WEAK));
+                        return;
+                    };
+                    let title = if r.version > u.installed {
+                        format!("What's new in {}", r.version)
+                    } else {
+                        format!("Version {}", r.version)
+                    };
+                    ui.label(egui::RichText::new(title).size(17.0).strong().color(TEXT));
+                    if !r.date.is_empty() {
+                        ui.label(egui::RichText::new(&r.date).size(12.5).color(WEAK));
+                    }
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("release-notes")
+                        .max_height(height - 112.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            for line in &r.lines {
+                                note_line(ui, line);
+                            }
+                        });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if let Some(v) = newer {
+                            if primary(ui, "Open the releases page").clicked() {
+                                actions.push(MenuAction::OpenReleases);
+                            }
+                            if d.update_notice().is_some() && ui.button("Later").clicked() {
+                                actions.push(MenuAction::DismissUpdate(v));
+                            }
+                        } else if ui.button("Releases page").clicked() {
+                            actions.push(MenuAction::OpenReleases);
+                        }
+                    });
+                });
+            });
+    });
+}
+
 fn tab_settings(
     ui: &mut egui::Ui,
     r: &mut Settings,
@@ -1425,7 +1682,7 @@ fn tab_settings(
         ui.horizontal(|ui| {
             ui.label("Menu and message size");
             let resp = ui.add(
-                egui::Slider::new(&mut r.ui_scale, 0.75..=1.5)
+                egui::Slider::new(&mut r.ui_scale, 0.75..=1.3)
                     .step_by(0.05)
                     .show_value(true)
                     .custom_formatter(|v, _| format!("{:.0} %", v * 100.0))
@@ -1459,7 +1716,7 @@ mod tests {
             (Uncrashed::Refused("m".into()), "refused: m"),
             (
                 Uncrashed::Incompatible("m".into()),
-                "incompatible version: m",
+                "incompatible: m",
             ),
             (Uncrashed::Lost("m".into()), "stopped: m"),
         ];
@@ -1600,11 +1857,13 @@ mod tests {
             ..egui::RawInput::default()
         };
         let mut actions = Vec::new();
+        let updates = crate::update::Updates::new().view().clone();
         let mut out = ctx.run_ui(input, |ui| {
             actions = show(
                 ui.ctx(),
                 m,
                 MenuData {
+                    updates: &updates,
                     state: &Uncrashed::Ready,
                     flying: false,
                     settings: r,
@@ -2330,12 +2589,31 @@ mod tests {
         assert_eq!(fitted(egui::vec2(0.0, 0.0), room), room, "no size known");
     }
 
+    /// The window keeps its share of the screen whatever the UI size.
+    #[test]
+    fn menu_keeps_its_share_of_the_screen() {
+        // 1440p at 100 %: 1.5 pixels a point, a 1706 × 960 point screen
+        let s = menu_size_for(egui::vec2(2560.0 / 1.5, 960.0));
+        assert!(
+            (s.x * 1.5 - 1560.0).abs() < 0.01 && (s.y * 1.5 - 940.0).abs() < 0.01,
+            "{s:?}"
+        );
+        // the design itself on 720 points
+        assert_eq!(menu_size_for(egui::vec2(1280.0, 720.0)), MENU_SIZE);
+        // a big UI size: never below the design, never beyond the screen
+        assert_eq!(menu_size_for(egui::vec2(1000.0, 560.0)), MENU_SIZE);
+        assert_eq!(
+            menu_size_for(egui::vec2(700.0, 400.0)),
+            egui::vec2(672.0, 384.0)
+        );
+    }
+
     #[test]
     fn shoulders_step_through_the_tabs() {
         let mut m = MenuModel::default();
         m.set_tab(Tab::Flight);
         m.step_tab(-1);
-        assert_eq!(m.tab, Tab::Settings, "wraps around");
+        assert_eq!(m.tab, Tab::Updates, "wraps around");
         m.step_tab(1);
         m.step_tab(1);
         assert_eq!(m.tab, Tab::Drone);

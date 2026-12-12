@@ -25,6 +25,7 @@ pub mod runner;
 pub mod signal;
 pub mod thumbs;
 pub mod uncrashed_files;
+pub mod update;
 pub mod view;
 pub mod world;
 

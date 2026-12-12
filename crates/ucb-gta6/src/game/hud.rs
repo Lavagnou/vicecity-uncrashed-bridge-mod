@@ -207,15 +207,42 @@ impl Hud {
         unsafe {
             (self.enter)(self.lock);
             let listed = self.listed();
-            for h in self.hidden.drain(..) {
-                let still = (h.component as *const usize).read_volatile() == self.vtable;
-                if still && !listed.iter().any(|(c, _)| *c == h.component) {
+            // which come back: per name the newest hidden (after a load the game made new
+            // components, the old may be freed), still that component, not already listed
+            let mut names: Vec<String> = Vec::new();
+            let mut back = vec![false; self.hidden.len()];
+            for (k, h) in self.hidden.iter().enumerate().rev() {
+                if names.contains(&h.name) {
+                    continue;
+                }
+                names.push(h.name.clone());
+                let same = (h.component as *const usize).read_volatile() == self.vtable
+                    && c_name(((h.component + UI_COMPONENT_NAME) as *const usize).read()) == h.name;
+                let listed_already = listed
+                    .iter()
+                    .any(|(c, n)| *c == h.component || *n == h.name);
+                back[k] = same && !listed_already;
+            }
+            // in the order they were hidden (the game's drawing order)
+            for (h, back) in self.hidden.drain(..).zip(back) {
+                if back {
                     (self.register)(h.component, h.flag);
                     tracing::info!(target: "hud", "game UI \"{}\" shown again", h.name);
                 }
             }
             (self.leave)(self.lock);
         }
+    }
+
+    /// A load during the flight: the components hidden are forgotten, never registered again
+    /// (the game builds its UI again; the old ones may be freed).
+    pub fn forget(&mut self) {
+        if !self.hidden.is_empty() {
+            tracing::info!(target: "hud", "load: {} hidden game UI left to the game", self.hidden.len());
+        }
+        self.hidden.clear();
+        self.next_check = None;
+        self.seen.clear();
     }
 
     /// Components the mod holds off the screen.
@@ -348,6 +375,48 @@ mod tests {
         REGISTERED.lock().unwrap().clear();
         unsafe { h.show() };
         assert!(REGISTERED.lock().unwrap().is_empty());
+    }
+
+    /// A load during the flight: the game builds its UI again; the old components are
+    /// forgotten, never registered again (they may be freed).
+    #[test]
+    fn forgotten_after_a_load() {
+        let _one = SERIAL.lock().unwrap();
+        let hud_c = component(b"hud ", 0);
+        let at = |c: &[u8; 208]| c.as_ptr() as usize;
+        start(&[at(&hud_c)]);
+        let mut h = hud();
+        unsafe { h.hide(Instant::now()) };
+        h.forget();
+        assert_eq!(h.hidden(), 0);
+        unsafe { h.show() };
+        assert!(REGISTERED.lock().unwrap().is_empty());
+    }
+
+    /// At landing, a hidden address that now holds another component is left alone, and a
+    /// name is registered once: the newest component hidden under it (the game made it after a
+    /// load; the older one may be freed).
+    #[test]
+    fn show_checks_the_name_and_registers_each_once() {
+        let _one = SERIAL.lock().unwrap();
+        let old_hud = component(b"hud ", 0);
+        let new_hud = component(b"hud ", 1);
+        let mut map_c = component(b"minimap ", 0);
+        let at = |c: &[u8; 208]| c.as_ptr() as usize;
+        start(&[at(&old_hud), at(&map_c)]);
+        let mut h = hud();
+        let t0 = Instant::now();
+        unsafe { h.hide(t0) };
+        unsafe { register(at(&new_hud), 1) };
+        unsafe { h.hide(t0 + CHECK_EVERY) };
+        assert_eq!(h.hidden(), 3);
+        // the minimap's memory now holds another screen
+        static OTHER: &[u8] = b"pause_menu ";
+        map_c[UI_COMPONENT_NAME..UI_COMPONENT_NAME + 8]
+            .copy_from_slice(&(OTHER.as_ptr() as usize).to_le_bytes());
+        REGISTERED.lock().unwrap().clear();
+        unsafe { h.show() };
+        assert_eq!(*REGISTERED.lock().unwrap(), vec![(at(&new_hud), 1)]);
     }
 
     #[test]
