@@ -59,8 +59,9 @@ Copy-Item 'LICENSE' $stage
 vicecity-uncrashed-bridge-mod $version
 
 Install, in your larp folder (the one holding bin\larp.exe):
-- LarpCity: copy the mods folder only (merge it with the one there).
-  LarpCity loads mods itself: do not copy bin\winmm.dll.
+- LarpCity (%LOCALAPPDATA%\CNF-Larp-Community): copy the mods folder only
+  (merge it with the one there). LarpCity loads mods itself: do not copy
+  bin\winmm.dll.
 - CNF builds of larp (%LOCALAPPDATA%\CNF-Larp): copy the bin and mods
   folders (merge them). If bin\winmm.dll already exists, keep a copy of
   it first.
