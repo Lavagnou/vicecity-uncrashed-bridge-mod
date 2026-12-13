@@ -33,6 +33,12 @@ pub const BUTTONS: [(&str, usize); 4] = [
     ("SaveLocation", 7),
 ];
 
+/// Ticks in a row for which the drone has been ready to fly (kept by the session's tick).
+pub static READY_TICKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The Arm button is held once the drone has been ready this long (half a second at 60 ticks a
+/// second): pressed while a build was still being set up, it left the drone frozen.
+const ARM_HOLD_AFTER_TICKS: u32 = 30;
+
 /// The drone in flight and the objects the bridge uses.
 pub struct Drone {
     pub pawn: UObjectPtr,
@@ -259,10 +265,20 @@ impl Drone {
                 });
             }
         }
-        for (button, (_, i)) in self.buttons.into_iter().zip(BUTTONS) {
+        // `arm = hold` in ucb-tune.txt. Seen in flight in GTA and reproduced in the
+        // bench: a drone that Uncrashed has armed while its Arm button is not held (a build
+        // loaded through the drone menu comes out armed; so does a drone whose player put the
+        // arm switch down in flight, because releasing the button does not disarm) sooner or
+        // later turns at 3000 deg/s on yaw and climbs at 20 m/s with every stick at rest; holding
+        // the button ends it within a second and the drone flies as it should. So the button is
+        // held for as long as the mod flies a drone that is ready.
+        let hold = crate::tune::get().arm_hold;
+        let ready = READY_TICKS.load(std::sync::atomic::Ordering::Relaxed) >= ARM_HOLD_AFTER_TICKS;
+        for (n, (button, (_, i))) in self.buttons.into_iter().zip(BUTTONS).enumerate() {
             if let Some(b) = button {
+                let pressed = if n == 0 && hold { ready } else { axes[i] > 0.0 };
                 method(ue, b, "UpdateValueFromButton", |c| {
-                    c.set("InValue", axes[i] > 0.0);
+                    c.set("InValue", pressed);
                 });
             }
         }

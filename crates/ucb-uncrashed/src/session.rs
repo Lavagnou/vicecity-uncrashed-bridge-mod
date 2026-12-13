@@ -891,6 +891,16 @@ impl Session {
             self.build_applied_to == Some(drone.pawn),
             &self.settle,
         ));
+        // how long the drone has been ready, for `arm = hold` (see `drone.rs`)
+        {
+            use std::sync::atomic::Ordering;
+            let ticks = &crate::drone::READY_TICKS;
+            if state.setting_up != 0 {
+                ticks.store(0, Ordering::Relaxed);
+            } else {
+                ticks.store(ticks.load(Ordering::Relaxed).saturating_add(1), Ordering::Relaxed);
+            }
+        }
         // GTA's city only: not the drone, not the sea box
         let mut ignore = self.shapes.actors();
         ignore.push(drone.pawn);

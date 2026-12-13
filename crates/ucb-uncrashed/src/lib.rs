@@ -38,6 +38,7 @@ pub mod session;
 #[cfg(feature = "dev-probes")]
 pub mod signal_test;
 pub mod tick;
+pub mod tune;
 pub mod ue;
 pub mod world;
 
