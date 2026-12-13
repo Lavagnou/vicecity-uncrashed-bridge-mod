@@ -332,7 +332,12 @@ pub fn list_drones(drone_dir: &Path) -> Vec<DroneEntry> {
         .filter_map(|e| {
             let dir = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
-            dir.join(format!("{name}.drone")).is_file().then(|| {
+            let file = dir.join(format!("{name}.drone"));
+            // A build file from an older Uncrashed (JSON without its PIDs) is not offered: the
+            // bridge refuses it, because loaded it gives a drone that spins.
+            let old_format = std::fs::read_to_string(&file)
+                .is_ok_and(|t| t.trim_start().starts_with('{') && !t.contains("\"CustomPID\""));
+            (file.is_file() && !old_format).then(|| {
                 let thumb = dir.join("Thumbnail.jpg");
                 let is_current = current
                     .as_ref()
