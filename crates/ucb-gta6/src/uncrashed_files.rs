@@ -200,19 +200,21 @@ pub fn gvas_properties(b: &[u8]) -> Option<Vec<(String, GvasValue)>> {
     }
 }
 
-/// The current rates of a `CurrentRatesSlot.sav`; `None` if the file does
-/// not have all the fields.
+/// The current rates of a `CurrentRatesSlot.sav`; `None` if the file is not a save that reads
+/// to its end. Values the save leaves out are Uncrashed's defaults.
 #[must_use]
 pub fn parse_current_rates(b: &[u8]) -> Option<Rates> {
     if !b.starts_with(b"GVAS") {
         return None;
     }
-    // the properties start at the first one's name (before it: the header)
-    let first = b
-        .windows(8)
-        .position(|w| w == b"RollRate")?
+    // the properties start after the save class's name (before it: the header). Local patch:
+    // not at "RollRate", which a save leaves out when it is the default.
+    let class = b
+        .windows(6)
+        .position(|w| w == b"/Game/" || w.starts_with(b"/Scrip"))?
         .checked_sub(4)?;
-    let mut r = Reader { b, i: first };
+    let mut r = Reader { b, i: class };
+    r.fstring()?;
     let mut f = std::collections::BTreeMap::new();
     let (mut kind, mut preset) = (0, String::new());
     loop {
@@ -247,26 +249,46 @@ pub fn parse_current_rates(b: &[u8]) -> Option<Rates> {
                 f.insert(name, x);
             }
             ("RatesTypes", Value::I(x)) => kind = x,
-            ("CurrentComboBoxPreset", Value::S(s)) => preset = s.trim().to_owned(),
+            // "CurrentComboBox" is the name in the save of Uncrashed build 26145167
+            ("CurrentComboBoxPreset" | "CurrentComboBox", Value::S(s)) => {
+                preset = s.trim().to_owned();
+            }
             _ => {}
         }
     }
-    let axis = |p: &str| {
-        Some(AxisRates {
-            rate: *f.get(&format!("{p}Rate"))?,
-            rc_rate: *f.get(&format!("{p}RCrate"))?,
-            expo: *f.get(&format!("{p}RCExpo"))?,
-        })
+    // Local patch: Unreal leaves out of a save every value that equals its class's default,
+    // so a player on Betaflight rates near the defaults has a file with only some of the nine
+    // values (seen: rates 1.00 / 0.75 / 0.15 with yaw 1.00 / 0.70 / 0.15 saved as RollRate,
+    // RollRCExpo, PitchRate, PitchRCExpo and YawRCExpo, no type). A value that is not in the
+    // file is the default: RC rate 1.0, rate 0.7, type 0 (both read off that save), expo 0.0
+    // (Betaflight's own default; not seen left out).
+    let axis = |p: &str| AxisRates {
+        rate: f.get(&format!("{p}Rate")).copied().unwrap_or(DEFAULT_RATE),
+        rc_rate: f
+            .get(&format!("{p}RCrate"))
+            .copied()
+            .unwrap_or(DEFAULT_RC_RATE),
+        expo: f
+            .get(&format!("{p}RCExpo"))
+            .copied()
+            .unwrap_or(DEFAULT_EXPO),
     };
     Some(Rates {
-        roll: axis("Roll")?,
-        pitch: axis("Pitch")?,
-        yaw: axis("Yaw")?,
+        roll: axis("Roll"),
+        pitch: axis("Pitch"),
+        yaw: axis("Yaw"),
         kind,
         preset,
         ..Rates::default()
     })
 }
+
+/// What `SaveCurrentRates_C` holds for a value its save leaves out (see `parse_current_rates`).
+const DEFAULT_RATE: f32 = 0.7;
+/// See [`DEFAULT_RATE`].
+const DEFAULT_RC_RATE: f32 = 1.0;
+/// See [`DEFAULT_RATE`].
+const DEFAULT_EXPO: f32 = 0.0;
 
 /// The player's current rates, if any.
 #[must_use]
@@ -435,6 +457,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn rates_left_out_of_the_save_are_the_defaults() {
+        use Prop::*;
+        // A real save's fields: Betaflight 1.00 / 0.75 / 0.15, yaw 1.00 / 0.70 / 0.15.
+        let b = gvas(&[
+            ("RollRate", F(0.75)),
+            ("RollRCExpo", F(0.15)),
+            ("PitchRate", F(0.75)),
+            ("PitchRCExpo", F(0.15)),
+            ("YawRCExpo", F(0.15)),
+            ("CurrentComboBox", S("Freestyle")),
+        ]);
+        let r = parse_current_rates(&b).unwrap();
+        let axis = |rate| AxisRates {
+            rate,
+            rc_rate: 1.0,
+            expo: 0.15,
+        };
+        assert_eq!((r.roll, r.pitch, r.yaw), (axis(0.75), axis(0.75), axis(0.7)));
+        assert_eq!((r.kind, r.preset.as_str()), (0, "Freestyle"));
+        // Every value the default: still a set of rates.
+        let all = parse_current_rates(&gvas(&[("CurrentComboBox", S("x"))])).unwrap();
+        assert_eq!(all.yaw.rc_rate, 1.0);
+    }
+
+    #[test]
     fn rates_read_from_the_save() {
         use Prop::*;
         let b = gvas(&[
@@ -558,11 +605,9 @@ expo = 0.0
     #[test]
     fn incomplete_or_corrupt_save() {
         use Prop::*;
-        assert_eq!(
-            parse_current_rates(&gvas(&[("RollRate", F(400.0))])),
-            None,
-            "missing axes"
-        );
+        // Local patch: values not in the file are the defaults, not an error.
+        let partial = parse_current_rates(&gvas(&[("RollRate", F(400.0))])).unwrap();
+        assert_eq!((partial.roll.rate, partial.pitch.rate), (400.0, 0.7));
         assert_eq!(parse_current_rates(b"not a save"), None);
         let mut b = gvas(&[("RollRate", F(400.0))]);
         b.truncate(b.len() - 12);
