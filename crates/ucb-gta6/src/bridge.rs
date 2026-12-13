@@ -626,6 +626,20 @@ impl<L: Link> Client<L> {
         if let Some(since) = self.ground_wait
             && self.phase == Phase::Ready
         {
+            // Local patch: the wait only runs while Uncrashed flies a drone that is ready. Seen:
+            // on the first takeoff after Uncrashed starts (it still loads the drone's build, with
+            // frames of over a second), or with GTA not in front (Uncrashed paused), the 5 s
+            // ran out before the ground could be found, and the drone was let go to fall to the
+            // sea's slab, 2 m under the street.
+            let live = !self.paused
+                && !self.stalled
+                && self.latest.is_some_and(|s| s.setting_up == 0);
+            let since = if live {
+                since
+            } else {
+                self.ground_wait = Some(now_ms);
+                now_ms
+            };
             let waited = Duration::from_millis(now_ms.saturating_sub(since));
             let ready = self
                 .latest
