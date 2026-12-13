@@ -51,12 +51,29 @@ pub fn setting_up(loaded: bool, wanted: bool, applied: bool, settle: &Settle) ->
     !loaded || (wanted && !applied) || settle.due.is_some()
 }
 
+/// Is this build file's text a build as Uncrashed 26145167 saves them (its parts, its advanced
+/// settings and its PIDs)? See [`user_build`].
+#[must_use]
+pub fn is_current_build(json: &str) -> bool {
+    ["\"BSC_Name\"", "\"ADV_Settings\"", "\"CustomPID\""]
+        .iter()
+        .all(|key| json.contains(key))
+}
+
 /// The player's saved build `name`, read from its file (never written) by Uncrashed's own
 /// parser (`DroneBuildLibrary::DroneBuildFromJson`).
 pub fn user_build(ue: &Ue, name: &str) -> Result<Vec<u8>, &'static str> {
     let file = find_user_build(&ucb_launch::config_guard::drone_dirs(), name)
         .ok_or("saved build not found")?;
     let json = std::fs::read_to_string(file).map_err(|_| "saved build unreadable")?;
+    // Uncrashed's parser accepts files that are not a build of this version (the
+    // old `SaveGames\Drone\User` folder holds some: 118 bytes with a name and no part, or a
+    // build without its PIDs) and hands back an empty build. Loaded, that drone armed itself
+    // and turned at 3000 deg/s with every stick at zero. Such a file is refused: the level's
+    // own drone flies.
+    if !is_current_build(&json) {
+        return Err("saved build from an older Uncrashed (no PIDs in it): not loaded");
+    }
     let lib = ue
         .find_path("/Script/Uncrashed.Default__DroneBuildLibrary")
         .ok_or("DroneBuildLibrary missing")?;
@@ -133,6 +150,20 @@ mod tests {
 
     /// After a menu load, Uncrashed computes the flight over a few frames: the mod's rates and
     /// settings go on again once, afterwards.
+    #[test]
+    fn only_a_build_of_this_version_is_loaded() {
+        // what the old folder held on the PC where the spin was found
+        assert!(!is_current_build(
+            r#"{"BaseMapRow": "None","Name": "Rooster 4S","CreationTimeUnix": 0,"Track": false}"#
+        ));
+        assert!(!is_current_build(
+            r#"{"Name": "4s_5_Rooster_v2","BSC_Name": ["UCR_Free5"],"ADV_Settings": [ 2300, 4]}"#
+        ));
+        assert!(is_current_build(
+            r#"{"Name": "Mark5","BSC_Name": ["UCR_Free5"],"ADV_Settings": [2400],"CustomPID": {"DynNotchCount": 2}}"#
+        ));
+    }
+
     #[test]
     fn settled_once_after_a_load() {
         let mut s = Settle::default();
